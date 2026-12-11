@@ -1,0 +1,380 @@
+@import "tailwindcss";
+@import "./tailwind-theme.pcss";
+@plugin "tailwindcss-animate";
+
+/* The app toggles dark mode with a `.dark` class on <html> (see themes/registry.ts).
+   Tailwind v4's default `dark:` variant follows prefers-color-scheme instead, so
+   bind it to the class to keep `dark:` utilities in step with the in-app toggle. */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* GPU acceleration helper - prevents font blurriness during transforms */
+.gpu-accelerated {
+  will-change: transform;
+  backface-visibility: hidden;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+:root {
+  --safe-area-top: env(safe-area-inset-top, 0px);
+  --safe-area-bottom: env(safe-area-inset-bottom, 0px);
+
+  --font-sans: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+
+  --background: #f4f6fa;
+  --foreground: #142238;
+  --border: #e5eaf0;
+  --input: #d6dee8;
+  --ring: #8ebcff;
+
+  --content1: #ffffff;
+  --content2: #f7f9fc;
+  --content3: #eef2f7;
+  --content4: #e5eaf0;
+  --divider: #edf1f5;
+
+  --sidebar: #101e32;
+  --sidebar-border: #1b2c44;
+  --sidebar-fg: #d7e4f5;
+  --sidebar-title: #ffffff;
+  --sidebar-muted: #9aacc6;
+  --sidebar-label: #7e93af;
+  --sidebar-item: #b6c6db;
+  --sidebar-hover-bg: rgba(255, 255, 255, 0.06);
+  --sidebar-active-bg: #24446c;
+  --sidebar-active-fg: #ffffff;
+  --sidebar-brand: #3279ed;
+  --surface-shadow: 0 1px 2px rgba(16, 30, 50, 0.04);
+  --surface-shadow-hover: 0 6px 16px rgba(16, 30, 50, 0.08);
+
+  --default: #e5eaf0;
+  --default-foreground: #142238;
+  --default-50: #f7f9fc;
+  --default-100: #eef2f7;
+  --default-200: #e5eaf0;
+  --default-300: #cfd8e3;
+  --default-400: #9aa8b9;
+  --default-500: #65758a;
+  --default-600: #4a5a70;
+  --default-700: #33435a;
+  --default-800: #1f2f45;
+  --default-900: #142238;
+
+  --primary-50: #eef5ff;
+  --primary-100: #d9e8ff;
+  --primary-200: #bcd6ff;
+  --primary-300: #8ebcff;
+  --primary-400: #5a98f5;
+  --primary-500: #3279ed;
+  --primary-600: #176bde;
+  --primary-700: #1257b8;
+  --primary-800: #134a94;
+  --primary-900: #153f78;
+  --primary-950: #0f2747;
+
+  --secondary-50: #ecfbf8;
+  --secondary-100: #cff5ee;
+  --secondary-200: #a1eadd;
+  --secondary-300: #67d8c6;
+  --secondary-400: #2fbfab;
+  --secondary-500: #0a9d8a;
+  --secondary-600: #098c83;
+  --secondary-700: #0b6f69;
+  --secondary-800: #0e5855;
+  --secondary-900: #104947;
+  --secondary-950: #032b2b;
+
+  --danger-50: #fef2f2;
+  --danger-100: #fee2e2;
+  --danger-200: #fecaca;
+  --danger-300: #fca5a5;
+  --danger-400: #f87171;
+  --danger-500: #ef4444;
+  --danger-600: #dc2626;
+  --danger-700: #b91c1c;
+  --danger-800: #991b1b;
+  --danger-900: #7f1d1d;
+  --danger-950: #450a0a;
+
+  --success-50: #f0fdf4;
+  --success-100: #dcfce7;
+  --success-200: #bbf7d0;
+  --success-300: #86efac;
+  --success-400: #4ade80;
+  --success-500: #22c55e;
+  --success-600: #16a34a;
+  --success-700: #15803d;
+  --success-800: #166534;
+  --success-900: #14532d;
+  --success-950: #052e16;
+
+  --warning-50: #fffbeb;
+  --warning-100: #fef3c7;
+  --warning-200: #fde68a;
+  --warning-300: #fcd34d;
+  --warning-400: #fbbf24;
+  --warning-500: #f59e0b;
+  --warning-600: #d97706;
+  --warning-700: #b45309;
+  --warning-800: #92400e;
+  --warning-900: #78350f;
+  --warning-950: #451a03;
+
+  --primary: #176bde;
+  --primary-foreground: #ffffff;
+  --secondary: #098c83;
+  --secondary-foreground: #ffffff;
+  --danger: #dc2626;
+  --danger-foreground: #ffffff;
+  --success: #0a8566;
+  --success-foreground: #ffffff;
+  --warning: #d97706;
+  --warning-foreground: #ffffff;
+}
+
+.dark {
+  --background: #0d1624;
+  --foreground: #e6edf7;
+  --border: #29394c;
+  --input: #344a62;
+  --ring: #3279ed;
+
+  --content1: #142235;
+  --content2: #18283d;
+  --content3: #1f3047;
+  --content4: #29394c;
+  --divider: #223246;
+
+  --sidebar: #0a1320;
+  --sidebar-border: #16243a;
+  --sidebar-fg: #d7e4f5;
+  --sidebar-title: #ffffff;
+  --sidebar-muted: #9aacc6;
+  --sidebar-label: #7e93af;
+  --sidebar-item: #b6c6db;
+  --sidebar-hover-bg: rgba(255, 255, 255, 0.06);
+  --sidebar-active-bg: #24446c;
+  --sidebar-active-fg: #ffffff;
+  --surface-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --surface-shadow-hover: 0 8px 24px rgba(0, 0, 0, 0.35);
+
+  --default: #29394c;
+  --default-foreground: #e6edf7;
+  --default-50: #142235;
+  --default-100: #1a2a40;
+  --default-200: #23354d;
+  --default-300: #31465f;
+  --default-400: #4d6280;
+  --default-500: #9aacc2;
+  --default-600: #b3c2d4;
+  --default-700: #ccd7e4;
+  --default-800: #e0e7f0;
+  --default-900: #eef3f9;
+
+  --primary: #2f80f0;
+  --secondary: #14b3a0;
+  --danger: #ef4444;
+  --success: #22c08f;
+  --warning: #f59e0b;
+}
+
+html,
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  height: 100%;
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-feature-settings: "cv11", "ss01";
+}
+
+@layer base {
+  *,
+  ::before,
+  ::after,
+  ::backdrop {
+    border-color: var(--border);
+  }
+}
+
+::selection {
+  background: color-mix(in srgb, var(--primary) 22%, transparent);
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--default-300) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: var(--default-300);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* Solid surface used by cards, panels and table wrappers */
+.surface {
+  background: var(--content1);
+  border: 1px solid var(--border);
+  box-shadow: var(--surface-shadow);
+}
+
+.surface-muted {
+  background: var(--content2);
+  border: 1px solid var(--divider);
+}
+
+.safe-top {
+  padding-top: var(--safe-area-top);
+}
+
+.safe-bottom {
+  padding-bottom: var(--safe-area-bottom);
+}
+
+.text-small {
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+}
+
+.text-tiny {
+  font-size: 0.75rem;
+  line-height: 1rem;
+}
+
+@supports (height: 100dvh) {
+  .h-screen {
+    height: 100dvh;
+  }
+
+  .min-h-screen {
+    min-height: 100dvh;
+  }
+}
+
+@supports (-webkit-touch-callout: none) {
+  .h-screen {
+    height: -webkit-fill-available;
+  }
+
+  .min-h-screen {
+    min-height: -webkit-fill-available;
+  }
+}
+
+@media (max-width: 768px) {
+  * {
+    -webkit-overflow-scrolling: touch;
+  }
+
+  body {
+    overscroll-behavior-y: none;
+  }
+}
+
+.captcha-modal-enter {
+  animation: captchaModalIn 0.3s ease-out forwards;
+}
+
+@keyframes captchaModalIn {
+  from {
+    opacity: 0;
+    transform: translateY(-20px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.captcha-backdrop-enter {
+  animation: backdropFadeIn 0.3s ease-out forwards;
+}
+
+@keyframes backdropFadeIn {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+/* Legacy glass variables (kept for theme packages that still reference them) */
+:root {
+  --glass-bg: var(--content1);
+  --glass-border: var(--border);
+  --glass-card: var(--content1);
+  --glass-overlay: rgba(15, 23, 42, 0.45);
+}
+
+.dark {
+  --glass-overlay: rgba(0, 0, 0, 0.6);
+}
+
+/* App canvas: flat neutral background with a faint accent glow at the top */
+.bg-mesh-gradient {
+  background-color: var(--background);
+  position: relative;
+  z-index: 0;
+}
+
+.bg-mesh-gradient::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+}
+
+:root.has-theme-bg .bg-mesh-gradient {
+  background-image: none !important;
+  background-color: var(--background) !important;
+}
+
+:root.dark.has-theme-bg .bg-mesh-gradient {
+  background-color: var(--background) !important;
+}
+
+:root.has-theme-bg .bg-mesh-gradient::before {
+  background-image: none !important;
+}
+
+:root.has-custom-bg .bg-mesh-gradient {
+  background-image: none !important;
+  background-color: var(--custom-bg-color, transparent) !important;
+}
+
+:root.has-custom-bg .bg-mesh-gradient::before {
+  background-image: var(--custom-bg-image, none) !important;
+  background-size: cover !important;
+  background-position: center center !important;
+  background-repeat: no-repeat !important;
+}
+
+@layer utilities {
+  .scrollbar-hide {
+    /* IE and Edge */
+    -ms-overflow-style: none;
+    /* Firefox */
+    scrollbar-width: none;
+  }
+  .scrollbar-hide::-webkit-scrollbar {
+    display: none;
+  }
+}
+

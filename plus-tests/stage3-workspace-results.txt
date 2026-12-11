@@ -1,0 +1,40 @@
+TAP version 13
+# Subtest: workspace labels normalize safely and reject remote or SVG images
+ok 1 - workspace labels normalize safely and reject remote or SVG images
+  ---
+  duration_ms: 1.460472
+  type: 'test'
+  ...
+# Subtest: personal profiles persist separately and reset without affecting other accounts
+ok 2 - personal profiles persist separately and reset without affecting other accounts
+  ---
+  duration_ms: 0.786718
+  type: 'test'
+  ...
+# Subtest: invalid saved preferences recover, storage errors do not claim successful saves
+ok 3 - invalid saved preferences recover, storage errors do not claim successful saves
+  ---
+  duration_ms: 1.282079
+  type: 'test'
+  ...
+# Subtest: default-password UI state survives reload until login or logout clears it
+ok 4 - default-password UI state survives reload until login or logout clears it
+  ---
+  duration_ms: 0.685614
+  type: 'test'
+  ...
+# Subtest: signed claim routing hint recovers when local flag is missing; JWT base64url handles Unicode
+ok 5 - signed claim routing hint recovers when local flag is missing; JWT base64url handles Unicode
+  ---
+  duration_ms: 2.930589
+  type: 'test'
+  ...
+1..5
+# tests 5
+# suites 0
+# pass 5
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 110.392227

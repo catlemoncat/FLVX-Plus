@@ -1,0 +1,31 @@
+package handler
+
+import (
+	"go-backend/internal/auth"
+	"go-backend/internal/http/middleware"
+	"go-backend/internal/plus/loginshield"
+ "go-backend/internal/plus/opscenter"
+	"go-backend/internal/store/repo"
+	"net/http"
+	"strconv"
+)
+
+type Handler struct {
+	repo       *repo.Repository
+	loginGuard loginshield.Guard
+}
+
+func userIDFromRequest(r *http.Request) (int64, error) {
+	c, ok := r.Context().Value(middleware.ClaimsContextKey).(auth.Claims)
+	if !ok {
+		return 0, strconv.ErrSyntax
+	}
+	return strconv.ParseInt(c.Sub, 10, 64)
+}
+func isAdminRequest(r *http.Request) bool {
+	c, ok := r.Context().Value(middleware.ClaimsContextKey).(auth.Claims)
+	return ok && c.RoleID == 0
+}
+func (h *Handler) recordPlusLogin(_ *repo.User, _ string) {}
+
+func (h *Handler) plusMonitorSamples() ([]opscenter.NodeSample,error) {return []opscenter.NodeSample{{NodeID:1,CreatedAt:10,Name:"lab",Status:1}},nil}

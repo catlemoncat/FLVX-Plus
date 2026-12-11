@@ -1,0 +1,239 @@
+package handler
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"go-backend/internal/auth"
+	"go-backend/internal/http/middleware"
+	"go-backend/internal/plus/totp"
+	"go-backend/internal/store/repo"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+const secret = "test-jwt-secret"
+
+type result struct {
+	Code int
+	Data json.RawMessage
+}
+
+func request(t *testing.T, s *httptest.Server, method, path, token string, body interface{}) result {
+	t.Helper()
+	var b bytes.Buffer
+	if body != nil {
+		if e := json.NewEncoder(&b).Encode(body); e != nil {
+			t.Fatal(e)
+		}
+	}
+	r, e := http.NewRequest(method, s.URL+path, &b)
+	if e != nil {
+		t.Fatal(e)
+	}
+	r.Header.Set("Authorization", token)
+	r.Header.Set("Content-Type", "application/json")
+	res, e := s.Client().Do(r)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer res.Body.Close()
+	var out result
+	if e = json.NewDecoder(res.Body).Decode(&out); e != nil {
+		t.Fatal(e)
+	}
+	if res.Header.Get("Cache-Control") != "no-store" && out.Code == 0 {
+		t.Fatal("missing no-store")
+	}
+	return out
+}
+func token(t *testing.T, u *repo.User) string {
+	t.Helper()
+	v, e := auth.GenerateTokenAt(u.ID, u.User, u.RoleID, secret, time.UnixMilli(u.PasswordChangedAt+1))
+	if e != nil {
+		t.Fatal(e)
+	}
+	return v
+}
+func setup(t *testing.T, role int) (*Handler, *httptest.Server) {
+	t.Helper()
+	t.Setenv("FLVX_PLUS_TOTP_KEY", base64.StdEncoding.EncodeToString([]byte(strings.Repeat("x", 32))))
+	r := &repo.Repository{Account: repo.User{ID: 1, CreatedTime: time.Now().Add(-time.Hour).UnixMilli(), PasswordChangedAt: time.Now().Add(-time.Minute).UnixMilli(), RoleID: role, Status: 1, User: "test", Pwd: "test-password"}}
+	h := &Handler{repo: r}
+	m := http.NewServeMux()
+	m.HandleFunc("/api/v1/user/totp/status", h.plusTOTPStatus)
+	for _, a := range []string{"begin", "enable", "disable", "rotate"} {
+		m.HandleFunc("/api/v1/user/totp/"+a, h.protectLogin(h.plusTOTPChange(a), 8192))
+	}
+	m.HandleFunc("/api/v1/monitor/alerts/thresholds", h.plusAlertThresholds)
+ m.HandleFunc("/api/v1/monitor/alerts/notifications",h.plusNotification)
+ m.HandleFunc("/api/v1/monitor/alerts/node-thresholds",h.plusNodeThresholds)
+ m.HandleFunc("/api/v1/public/plus-workspace",h.plusWorkspaceBrand(true))
+ m.HandleFunc("/api/v1/system/plus-workspace",h.plusWorkspaceBrand(false))
+	s := httptest.NewServer(middleware.JWT(middleware.AuthOptions{JWTSecret: secret, GetUserAuthState: r.GetUserAuthState})(m))
+	t.Cleanup(s.Close)
+	return h, s
+}
+func TestRecoveryHTTPEnrollmentAndReset(t *testing.T) {
+	h, s := setup(t, 0)
+	u, _ := h.repo.GetUserByID(1)
+	tok := token(t, u)
+	base := "/api/v1/user/totp/"
+	begin := request(t, s, "POST", base+"begin", tok, map[string]string{"password": "test-password"})
+	if begin.Code != 0 {
+		t.Fatal(begin.Code)
+	}
+	var pending struct{ Secret, Enrollment string }
+	if e := json.Unmarshal(begin.Data, &pending); e != nil || pending.Secret == "" {
+		t.Fatal("invalid enrollment")
+	}
+	code, e := totp.Code(pending.Secret, time.Now().Unix()/30-1)
+	if e != nil {
+		t.Fatal(e)
+	}
+	enabled := request(t, s, "POST", base+"enable", tok, map[string]string{"password": "test-password", "code": code, "enrollment": pending.Enrollment})
+	if enabled.Code != 0 {
+		t.Fatal(enabled.Code)
+	}
+	var codes struct{ RecoveryCodes []string }
+	if e = json.Unmarshal(enabled.Data, &codes); e != nil || len(codes.RecoveryCodes) != 10 {
+		t.Fatal("missing recovery codes")
+	}
+	if r := request(t, s, "GET", base+"status", tok, nil); r.Code != 401 {
+		t.Fatal("old session accepted", r.Code)
+	}
+	u, _ = h.repo.GetUserByID(1)
+	tok = token(t, u)
+	status := request(t, s, "GET", base+"status", tok, nil)
+	if status.Code != 0 || !bytes.Contains(status.Data, []byte(`"recoveryRemaining":10`)) || bytes.Contains(status.Data, []byte(codes.RecoveryCodes[0])) {
+		t.Fatal("invalid status")
+	}
+	if !h.plusTOTPLogin(u, codes.RecoveryCodes[0]) {
+		t.Fatal("recovery login rejected")
+	}
+	if h.plusTOTPLogin(u, codes.RecoveryCodes[0]) {
+		t.Fatal("stale snapshot replay accepted")
+	}
+	u, _ = h.repo.GetUserByID(1)
+	if h.plusTOTPLogin(u, codes.RecoveryCodes[0]) {
+		t.Fatal("replay accepted")
+	}
+	if h.plusRecoveryReset(u, "wrong") {
+		t.Fatal("invalid reset accepted")
+	}
+	time.Sleep(2 * time.Millisecond)
+	if !h.plusRecoveryReset(u, codes.RecoveryCodes[1]) {
+		t.Fatal("valid reset rejected")
+	}
+	v, _ := h.repo.GetUserByID(1)
+	if v.PlusTOTPSecret != "" || v.PlusRecoveryCodes != "" || v.PlusTOTPStep != 0 || v.PasswordChangedAt <= u.PasswordChangedAt || v.Pwd != u.Pwd {
+		t.Fatal("invalid reset state")
+	}
+	if r := request(t, s, "GET", base+"status", tok, nil); r.Code != 401 {
+		t.Fatal("reset session still valid", r.Code)
+	}
+}
+func TestThresholdHTTPAdminPersistence(t *testing.T) {
+	h, s := setup(t, 0)
+	u, _ := h.repo.GetUserByID(1)
+	tok := token(t, u)
+	path := "/api/v1/monitor/alerts/thresholds"
+	if r := request(t, s, "GET", path, "", nil); r.Code != 401 {
+		t.Fatal(r.Code)
+	}
+	if r := request(t, s, "GET", path, tok, nil); r.Code != 0 || !bytes.Contains(r.Data, []byte(`"cpu":85`)) {
+		t.Fatal(r.Code)
+	}
+	if r := request(t, s, "POST", path, tok, map[string]int{"cpu": 70, "memory": 80, "disk": 90, "critical": 95}); r.Code != 0 {
+		t.Fatal(r.Code)
+	}
+	if r := request(t, s, "POST", path, tok, map[string]int{"cpu": 99, "memory": 80, "disk": 90, "critical": 95}); r.Code == 0 {
+		t.Fatal("invalid config accepted")
+	}
+	if r := request(t, s, "GET", path, tok, nil); r.Code != 0 || !bytes.Contains(r.Data, []byte(`"cpu":70`)) {
+		t.Fatal("saved value lost")
+	}
+	h2, s2 := setup(t, 1)
+	u2, _ := h2.repo.GetUserByID(1)
+	if r := request(t, s2, "POST", path, token(t, u2), map[string]int{"cpu": 70, "memory": 80, "disk": 90, "critical": 95}); r.Code != 403 {
+		t.Fatal("ordinary user allowed")
+	}
+}
+
+func TestRecoveryHTTPRotateAndLastCodeReset(t *testing.T) {
+	h, s := setup(t, 0)
+	u, _ := h.repo.GetUserByID(1)
+	seed, e := totp.NewSecret()
+	if e != nil {
+		t.Fatal(e)
+	}
+	cipher, e := totp.Seal(plusTOTPKey(), totpContext(u), []byte(seed))
+	if e != nil {
+		t.Fatal(e)
+	}
+	old, stored, e := totp.NewRecovery(plusTOTPKey(), totpContext(u))
+	if e != nil {
+		t.Fatal(e)
+	}
+	step := time.Now().Unix() / 30
+	if ok, e := h.repo.PlusSetTOTP(u, cipher, step-2, time.Now().Add(-time.Second).UnixMilli(), stored); e != nil || !ok {
+		t.Fatal("fixture")
+	}
+	u, _ = h.repo.GetUserByID(1)
+	tok := token(t, u)
+	path := "/api/v1/user/totp/rotate"
+	code, e := totp.Code(seed, step)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if r := request(t, s, "POST", path, tok, map[string]string{"password": "wrong", "code": code}); r.Code == 0 {
+		t.Fatal("wrong password accepted")
+	}
+	r := request(t, s, "POST", path, tok, map[string]string{"password": "test-password", "code": code})
+	if r.Code != 0 {
+		t.Fatal(r.Code)
+	}
+	var codes struct{ RecoveryCodes []string }
+	if e = json.Unmarshal(r.Data, &codes); e != nil || len(codes.RecoveryCodes) != 10 {
+		t.Fatal("missing rotated codes")
+	}
+	if r := request(t, s, "GET", "/api/v1/user/totp/status", tok, nil); r.Code != 401 {
+		t.Fatal("rotation left old session valid")
+	}
+	v, _ := h.repo.GetUserByID(1)
+	if h.plusTOTPLogin(v, old[0]) {
+		t.Fatal("old recovery accepted")
+	}
+	// Make a last-code fixture via the real digest algorithm and CAS adapter.
+	for _, c := range codes.RecoveryCodes[:9] {
+		remaining, e := totp.ConsumeRecovery(plusTOTPKey(), totpContext(v), v.PlusRecoveryCodes, c)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if ok, e := h.repo.PlusConsumeRecovery(v, remaining); e != nil || !ok {
+			t.Fatal("fixture consume")
+		}
+		v, _ = h.repo.GetUserByID(1)
+	}
+	if n, e := totp.RemainingRecovery(v.PlusRecoveryCodes); n != 1 || e != nil {
+		t.Fatal("last-code fixture")
+	}
+	time.Sleep(2 * time.Millisecond)
+	if !h.plusRecoveryReset(v, codes.RecoveryCodes[9]) {
+		t.Fatal("last code reset failed")
+	}
+	if h.plusRecoveryReset(v, codes.RecoveryCodes[9]) {
+		t.Fatal("stale reset accepted")
+	}
+}
+
+func TestNotificationHTTPEncrypted(t *testing.T){
+ h,s:=setup(t,0);t.Setenv("FLVX_PLUS_NOTIFICATION_KEY",base64.StdEncoding.EncodeToString([]byte(strings.Repeat("z",32))));t.Setenv("FLVX_PLUS_TELEGRAM_TOKEN", "");t.Setenv("FLVX_PLUS_TELEGRAM_CHAT_ID", "")
+ u,_:=h.repo.GetUserByID(1);tok:=token(t,u);path:="/api/v1/monitor/alerts/notifications";bot:="123456:abcdefghijklmnopqrstuvwxyz";q:=map[string]any{"action":"save","enabled":true,"token":bot,"chatId":"-123"}
+ if r:=request(t,s,"POST",path,"",q);r.Code==0{t.Fatal("anonymous write")};r:=request(t,s,"POST",path,tok,q);if r.Code!=0||bytes.Contains(r.Data,[]byte(bot)){t.Fatal(r.Code,"secret exposed")};stored,_:=h.repo.GetConfigByName(plusNotificationKey);if stored==nil||strings.Contains(stored.Value,bot){t.Fatal("plaintext secret")};b,e:=h.plusTelegram();if e!=nil||b==nil{t.Fatal(e)};r=request(t,s,"POST",path,tok,map[string]any{"action":"save","enabled":true,"token":"","chatId":"-456"});if r.Code!=0||bytes.Contains(r.Data,[]byte(bot)){t.Fatal(r.Code)};r=request(t,s,"POST",path,tok,map[string]any{"action":"save","enabled":false});if r.Code!=0{t.Fatal(r.Code)};b,e=h.plusTelegram();if e!=nil||b!=nil{t.Fatal("disabled bot still available")}
+}
+func TestNodeRulesHTTPIdentity(t *testing.T){h,s:=setup(t,0);u,_:=h.repo.GetUserByID(1);tok:=token(t,u);p:="/api/v1/monitor/alerts/node-thresholds";q:=map[string]any{"nodeId":1,"createdAt":9,"rules":map[string]int{"cpu":70,"memory":80,"disk":90,"critical":95}};if request(t,s,"POST",p,tok,q).Code==0{t.Fatal("stale identity accepted")};q["createdAt"]=10;if request(t,s,"POST",p,tok,q).Code!=0{t.Fatal("save failed")};v,e:=h.readPlusNodeThresholds();if e!=nil||len(v)!=1{t.Fatal(v,e)};q["rules"]=nil;if request(t,s,"POST",p,tok,q).Code!=0{t.Fatal("reset failed")};v,e=h.readPlusNodeThresholds();if e!=nil||len(v)!=0{t.Fatal(v,e)}}
+func TestSharedWorkspaceHTTP(t *testing.T){h,s:=setup(t,0);u,_:=h.repo.GetUserByID(1);tok:=token(t,u);public:="/api/v1/public/plus-workspace";admin:="/api/v1/system/plus-workspace";q:=map[string]string{"name":"测试工作区","emblem":""};if request(t,s,"POST",public,"",q).Code==0||request(t,s,"POST",admin,"",q).Code==0{t.Fatal("public write")};if request(t,s,"POST",admin,tok,q).Code!=0{t.Fatal("save failed")};r:=request(t,s,"GET",public,"",nil);if r.Code!=0||!bytes.Contains(r.Data,[]byte("测试工作区")){t.Fatal(r.Code)};_,userServer:=setup(t,1);if request(t,userServer,"GET",admin,"",nil).Code==0{t.Fatal("private read")}}

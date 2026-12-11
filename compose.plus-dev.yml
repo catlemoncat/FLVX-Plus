@@ -1,0 +1,58 @@
+# Fresh development/test environment only. Do not mount your existing database.
+# Production: release/manage.sh (dedicated instance) or deploy.sh (single host).
+name: flvx-plus-dev
+services:
+  backend:
+    build:
+      context: ./go-backend
+    image: flvx-plus-dev-backend:local
+    environment:
+      # Same self-hosted agent distribution as the other deployments; populate the
+      # directory with `bash deploy.sh agent` (or copy release/manage.sh agent output).
+      FLVX_PLUS_AGENT_DIR: ${FLVX_PLUS_AGENT_DIR-/app/agent}
+      FLVX_PLUS_AGENT_BASE_URL: ${PLUS_AGENT_BASE_URL:-}
+      DB_TYPE: sqlite
+      DB_PATH: /app/data/gost.db
+      SERVER_ADDR: ':6365'
+      JWT_SECRET: '${PLUS_JWT_SECRET:?set PLUS_JWT_SECRET in .env.plus}'
+      FLVX_WEBAUTHN_ORIGIN: '${PLUS_WEBAUTHN_ORIGIN:-http://localhost:18080}'
+      FLUX_VERSION: 'plus-dev'
+      FLVX_PLUS_TOTP_KEY: ${FLVX_PLUS_TOTP_KEY:-}
+      FLVX_PLUS_ALERTS_MODE: ${FLVX_PLUS_ALERTS_MODE:-history}
+      FLVX_PLUS_WEIGHT_OBSERVE: ${FLVX_PLUS_WEIGHT_OBSERVE:-}
+      FLVX_PLUS_NOTIFICATION_KEY: ${FLVX_PLUS_NOTIFICATION_KEY:-}
+      FLVX_PLUS_TELEGRAM_TOKEN: ${FLVX_PLUS_TELEGRAM_TOKEN:-}
+      FLVX_PLUS_TELEGRAM_CHAT_ID: ${FLVX_PLUS_TELEGRAM_CHAT_ID:-}
+      FLVX_PLUS_DNSPOD_ZONE: ${FLVX_PLUS_DNSPOD_ZONE:-}
+      FLVX_PLUS_DNSPOD_SECRET_ID: ${FLVX_PLUS_DNSPOD_SECRET_ID:-}
+      FLVX_PLUS_DNSPOD_SECRET_KEY: ${FLVX_PLUS_DNSPOD_SECRET_KEY:-}
+      FLVX_PLUS_DNS_ZONE_ID: ${FLVX_PLUS_DNS_ZONE_ID:-}
+      FLVX_PLUS_DNS_ZONE_NAME: ${FLVX_PLUS_DNS_ZONE_NAME:-}
+      FLVX_PLUS_DNS_TOKEN: ${FLVX_PLUS_DNS_TOKEN:-}
+      FLVX_PLUS_DNS_HEALTH_MODE: ${FLVX_PLUS_DNS_HEALTH_MODE:-}
+      FLVX_PLUS_DNS_HEALTH_NAME: ${FLVX_PLUS_DNS_HEALTH_NAME:-}
+      FLVX_PLUS_DNS_HEALTH_IPS: ${FLVX_PLUS_DNS_HEALTH_IPS:-}
+      FLVX_PLUS_DNS_HEALTH_PORT: ${FLVX_PLUS_DNS_HEALTH_PORT:-}
+      FLVX_PLUS_DNS_HEALTH_TTL: ${FLVX_PLUS_DNS_HEALTH_TTL:-}
+      FLVX_PLUS_DNS_HEALTH_OWNER: ${FLVX_PLUS_DNS_HEALTH_OWNER:-}
+    volumes:
+      - plus_data:/app/data
+      - ${PLUS_AGENT_DIR:-./agent}:/app/agent:ro
+    ports:
+      - '127.0.0.1:${PLUS_BACKEND_PORT:-16365}:6365'
+    healthcheck:
+      test: ['CMD', 'wget', '--no-verbose', '--tries=1', '--spider', 'http://127.0.0.1:6365/flow/test']
+      interval: 10s
+      timeout: 5s
+      retries: 12
+  frontend:
+    build:
+      context: ./vite-frontend
+    image: flvx-plus-dev-frontend:local
+    ports:
+      - '127.0.0.1:${PLUS_FRONTEND_PORT:-18080}:80'
+    depends_on:
+      backend:
+        condition: service_healthy
+volumes:
+  plus_data:

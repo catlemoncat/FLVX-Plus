@@ -1,0 +1,46 @@
+TAP version 13
+# Subtest: independent paths: 400/700/1000/1000 -> 400
+ok 1 - independent paths: 400/700/1000/1000 -> 400
+  ---
+  duration_ms: 1.472946
+  type: 'test'
+  ...
+# Subtest: no invented capacity: incomplete input stays unknown
+ok 2 - no invented capacity: incomplete input stays unknown
+  ---
+  duration_ms: 0.264307
+  type: 'test'
+  ...
+# Subtest: direct port forward has entry only before destination
+ok 3 - direct port forward has entry only before destination
+  ---
+  duration_ms: 0.124845
+  type: 'test'
+  ...
+# Subtest: zero capacity and tied bottlenecks
+ok 4 - zero capacity and tied bottlenecks
+  ---
+  duration_ms: 0.199374
+  type: 'test'
+  ...
+# Subtest: same node is not counted twice within a stage; cross-stage reuse is flagged
+ok 5 - same node is not counted twice within a stage; cross-stage reuse is flagged
+  ---
+  duration_ms: 0.272377
+  type: 'test'
+  ...
+# Subtest: empty stage is unknown
+ok 6 - empty stage is unknown
+  ---
+  duration_ms: 0.184405
+  type: 'test'
+  ...
+1..6
+# tests 6
+# suites 0
+# pass 6
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 66.762258

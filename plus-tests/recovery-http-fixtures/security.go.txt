@@ -1,0 +1,4 @@
+// Test-only password adapter; production uses FLVX's existing password verification.
+package security
+
+func VerifyPassword(hash, password string) (bool, bool) { return hash == password, false }

@@ -1,0 +1,30 @@
+?   	go-backend/internal/auth	[no test files]
+?   	go-backend/internal/http/response	[no test files]
+=== RUN   TestJWTRejectsPasswordChangedToken
+--- PASS: TestJWTRejectsPasswordChangedToken (0.00s)
+=== RUN   TestJWTAcceptsCurrentUserState
+--- PASS: TestJWTAcceptsCurrentUserState (0.00s)
+=== RUN   TestJWTRejectsDisabledUserToken
+--- PASS: TestJWTRejectsDisabledUserToken (0.00s)
+=== RUN   TestJWTRejectsPasswordChangedAtSameMillisecond
+--- PASS: TestJWTRejectsPasswordChangedAtSameMillisecond (0.00s)
+=== RUN   TestJWTRejectsRoleMismatch
+--- PASS: TestJWTRejectsRoleMismatch (0.00s)
+=== RUN   TestJWTRejectsMissingUserState
+--- PASS: TestJWTRejectsMissingUserState (0.00s)
+=== RUN   TestJWTRejectsAuthStateLookupError
+--- PASS: TestJWTRejectsAuthStateLookupError (0.00s)
+=== RUN   TestShouldSkipDoesNotBypassConfigGet
+--- PASS: TestShouldSkipDoesNotBypassConfigGet (0.00s)
+=== RUN   TestShouldSkipBypassesPublicConfigGet
+--- PASS: TestShouldSkipBypassesPublicConfigGet (0.00s)
+=== RUN   TestLicenseActivateRequiresAdmin
+--- PASS: TestLicenseActivateRequiresAdmin (0.00s)
+=== RUN   TestJWTRejectsNonAdminLicenseActivation
+--- PASS: TestJWTRejectsNonAdminLicenseActivation (0.00s)
+=== RUN   TestJWTExpiresAfterSevenDays
+--- PASS: TestJWTExpiresAfterSevenDays (0.00s)
+=== RUN   TestRestrictedLoginOverHTTP
+--- PASS: TestRestrictedLoginOverHTTP (0.01s)
+PASS
+ok  	go-backend/internal/http/middleware	1.048s

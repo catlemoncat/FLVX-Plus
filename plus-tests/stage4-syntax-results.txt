@@ -1,0 +1,7 @@
+PASS vite-frontend/src/pages/forward.tsx
+PASS vite-frontend/src/pages/forward/weighted.ts
+PASS vite-frontend/src/pages/node.tsx
+PASS vite-frontend/src/pages/node/cost-plan.ts
+PASS vite-frontend/src/pages/node/cost-planner.tsx
+PASS vite-frontend/src/pages/tunnel.tsx
+PASS vite-frontend/src/pages/tunnel/weights.ts

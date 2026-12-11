@@ -1,0 +1,23 @@
+=== RUN   TestTCPRealLoopbackWeightedAndFailover
+    network_test.go:78: 70 real TCP connections: map[IEPL:20 IX:50]
+    network_test.go:112: 10 new connections rerouted; existing TCP session stayed on its original target; closed endpoint detected by dial
+--- PASS: TestTCPRealLoopbackWeightedAndFailover (0.03s)
+=== RUN   TestUDPRealLoopbackRound
+    network_test.go:176: 20 concurrent UDP socket exchanges: map[IEPL:10 IX:10]
+--- PASS: TestUDPRealLoopbackRound (0.00s)
+=== RUN   TestWeighted
+--- PASS: TestWeighted (0.00s)
+=== RUN   TestStrategies
+--- PASS: TestStrategies (0.00s)
+=== RUN   TestRound
+--- PASS: TestRound (0.00s)
+=== RUN   TestFailureAndQuota
+--- PASS: TestFailureAndQuota (0.00s)
+=== RUN   TestUnknownMetrics
+--- PASS: TestUnknownMetrics (0.00s)
+=== RUN   TestBadInput
+--- PASS: TestBadInput (0.00s)
+=== RUN   TestConcurrent
+--- PASS: TestConcurrent (0.00s)
+PASS
+ok  	_/mnt/data/flvx-stage3/flvx-plus/go-backend/internal/plus/scheduler	1.064s

@@ -1,0 +1,15 @@
+=== RUN   TestAccountBudget
+--- PASS: TestAccountBudget (0.00s)
+=== RUN   TestPeerBudgetConcurrent
+--- PASS: TestPeerBudgetConcurrent (0.00s)
+=== RUN   TestBoundedAndExpiry
+--- PASS: TestBoundedAndExpiry (0.29s)
+=== RUN   TestPeerNormalization
+--- PASS: TestPeerNormalization (0.00s)
+=== RUN   TestHTTPBudgetOverRealLoopback
+    http_test.go:54: 120 real HTTP POST attempts; oversized body rejected; spoofed forwarded headers did not reset peer budget
+--- PASS: TestHTTPBudgetOverRealLoopback (0.50s)
+=== RUN   TestDecodeJSONBodyLimit
+--- PASS: TestDecodeJSONBodyLimit (0.00s)
+PASS
+ok  	_/mnt/data/flvx-stage3/flvx-plus/go-backend/internal/plus/loginshield	1.821s

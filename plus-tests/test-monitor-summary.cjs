@@ -1,0 +1,5 @@
+const {test}=require('node:test');const assert=require('node:assert/strict');const {summarizeNodes}=require(process.env.SUMMARY_MODULE);
+const now=200000, nodes=[{id:1,connectionStatus:'online'},{id:2,connectionStatus:'online'},{id:3,connectionStatus:'offline'}];const sample={receivedAt:now,cpuUsage:80,tcpConns:100,udpConns:5,netInSpeed:400,netOutSpeed:600};
+test('missing and offline excluded from average and sums',()=>{assert.deepEqual(summarizeNodes(nodes,{1:sample,3:sample},now,true),{online:2,sampled:1,avgCpu:80,totalConns:105,totalBandwidth:1000})});
+test('stale disconnected malformed telemetry unknown',()=>{for(const [m,connected] of [[{...sample,receivedAt:now-120001},true],[sample,false],[{...sample,cpuUsage:NaN},true],[{...sample,summaryValid:false},true],[{...sample,receivedAt:now+1},true]])assert.deepEqual(summarizeNodes(nodes,{1:m},now,connected),{online:2,sampled:0,avgCpu:null,totalConns:null,totalBandwidth:null})});
+test('legitimate zeros preserved',()=>{const m={...sample,cpuUsage:0,tcpConns:0,udpConns:0,netInSpeed:0,netOutSpeed:0};assert.equal(summarizeNodes(nodes,{1:m},now,true).avgCpu,0)});

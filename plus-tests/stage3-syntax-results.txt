@@ -1,0 +1,7 @@
+PASS syntax vite-frontend/src/pages/index.tsx
+PASS syntax vite-frontend/src/pages/dashboard.tsx
+PASS syntax vite-frontend/src/pages/dashboard/components/workspace-identity.tsx
+PASS syntax vite-frontend/src/App.tsx
+PASS syntax vite-frontend/src/utils/session.ts
+PASS syntax vite-frontend/src/utils/jwt.ts
+PASS syntax vite-frontend/src/utils/workspace-preferences.ts

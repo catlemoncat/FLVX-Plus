@@ -1,0 +1,10 @@
+.git
+*.db
+*.db-shm
+*.db-wal
+*.exe
+*.test
+*.out
+paneld
+tmp/
+logs/

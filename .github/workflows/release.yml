@@ -1,0 +1,125 @@
+name: Release
+
+# 推送 v* 标签时：构建两种架构的 Agent、生成校验文件、把 install.sh / panel_install.sh /
+# compose 文件一并发布到 GitHub Release，并把面板镜像推送到 ghcr.io/<owner>/flvx-plus-*。
+# 节点默认仍由面板自托管分发；Release 资产用于 FLVX_PLUS_AGENT_DIR 留空时的 GitHub 分发和面板一键升级。
+on:
+  push:
+    tags: ['v*', '[0-9]+.[0-9]+.[0-9]+*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号（留空则使用触发时的标签）'
+        required: false
+
+permissions:
+  contents: write
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  agent:
+    name: Build agent binaries
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: 'go-gost/go.mod'
+          cache-dependency-path: |
+            go-gost/go.sum
+            go-gost/x/go.sum
+      - name: Resolve version
+        id: ver
+        run: |
+          v="${{ github.event.inputs.version }}"
+          [ -n "$v" ] || v="${GITHUB_REF_NAME}"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      - name: Build linux/amd64 and linux/arm64
+        working-directory: go-gost
+        env:
+          CGO_ENABLED: '0'
+          GOOS: linux
+        run: |
+          mkdir -p ../dist-agent
+          for arch in amd64 arm64; do
+            GOARCH=$arch go build -trimpath -ldflags="-s -w -X main.version=${{ steps.ver.outputs.version }}" -o "../dist-agent/gost-$arch" .
+            (cd ../dist-agent && sha256sum "gost-$arch" > "gost-$arch.sha256")
+          done
+          cp ../install.sh ../panel_install.sh ../docker-compose-v4.yml ../docker-compose-v6.yml ../dist-agent/
+          printf '%s\n' "${{ steps.ver.outputs.version }}" > ../dist-agent/VERSION
+          # 固定安装脚本默认版本，节点直接从 Release 安装时无需再查询 API
+          sed -i "s|^PINNED_VERSION=\"\"|PINNED_VERSION=\"${{ steps.ver.outputs.version }}\"|" ../dist-agent/install.sh
+          ls -la ../dist-agent
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: dist-agent/*
+
+  images:
+    name: Build and push panel images
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Resolve names
+        id: names
+        run: |
+          owner="$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')"
+          v="${{ github.event.inputs.version }}"; [ -n "$v" ] || v="${GITHUB_REF_NAME}"
+          echo "owner=$owner" >> "$GITHUB_OUTPUT"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      - name: Backend image
+        uses: docker/build-push-action@v6
+        with:
+          context: go-backend
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ env.REGISTRY }}/${{ steps.names.outputs.owner }}/flvx-plus-backend:${{ steps.names.outputs.version }}
+            ${{ env.REGISTRY }}/${{ steps.names.outputs.owner }}/flvx-plus-backend:latest
+      - name: Frontend image
+        uses: docker/build-push-action@v6
+        with:
+          context: vite-frontend
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: |
+            VITE_GITHUB_REPO=https://github.com/${{ github.repository }}
+          tags: |
+            ${{ env.REGISTRY }}/${{ steps.names.outputs.owner }}/flvx-plus-frontend:${{ steps.names.outputs.version }}
+            ${{ env.REGISTRY }}/${{ steps.names.outputs.owner }}/flvx-plus-frontend:latest
+
+  release:
+    name: Publish GitHub Release
+    needs: [agent, images]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: assets
+      - name: Create release and upload assets
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.version || github.ref_name }}
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, 'beta') || contains(github.ref_name, 'rc') || contains(github.ref_name, 'alpha') }}
+          files: |
+            assets/gost-amd64
+            assets/gost-amd64.sha256
+            assets/gost-arm64
+            assets/gost-arm64.sha256
+            assets/VERSION
+            assets/install.sh
+            assets/panel_install.sh
+            assets/docker-compose-v4.yml
+            assets/docker-compose-v6.yml

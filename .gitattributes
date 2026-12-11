@@ -1,0 +1,9 @@
+# 脚本和容器配置在 Windows 上检出时也保持 LF，否则在 Linux 服务器上运行会报 $'\r' 错误
+* text=auto
+*.sh text eol=lf
+Dockerfile text eol=lf
+Dockerfile.* text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.conf text eol=lf
+.env.example text eol=lf

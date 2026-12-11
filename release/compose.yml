@@ -1,0 +1,74 @@
+# Dedicated fresh SQLite instance. Never reference an existing FLVX data volume.
+name: flvx-plus-release
+services:
+  backend:
+    image: flvx-plus/backend:${PLUS_RELEASE_TAG:?set release tag}
+    restart: unless-stopped
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+    environment:
+      FLVX_PLUS_RELEASE_MANAGED: "1"
+      # Agent install/upgrade artifacts are served by this panel, never by the
+      # upstream GitHub release or a third-party mirror.
+      FLVX_PLUS_AGENT_DIR: /app/agent
+      FLVX_PLUS_AGENT_BASE_URL: ${PLUS_AGENT_BASE_URL:-}
+      # sqlite (default) keeps data in the managed volume; set PLUS_DB_TYPE=postgres
+      # and PLUS_DATABASE_URL in runtime.env to use an external PostgreSQL.
+      DB_TYPE: ${PLUS_DB_TYPE:-sqlite}
+      DB_PATH: /app/data/gost.db
+      DATABASE_URL: ${PLUS_DATABASE_URL:-}
+      SERVER_ADDR: ':6365'
+      TZ: ${PLUS_TZ:-Asia/Shanghai}
+      JWT_SECRET: '${PLUS_JWT_SECRET:?set PLUS_JWT_SECRET in .env.plus}'
+      FLVX_WEBAUTHN_ORIGIN: '${PLUS_WEBAUTHN_ORIGIN:-http://localhost:18080}'
+      FLUX_VERSION: '${PLUS_RELEASE_TAG}'
+      FLVX_PLUS_TOTP_KEY: ${FLVX_PLUS_TOTP_KEY:-}
+      FLVX_PLUS_ALERTS_MODE: ${FLVX_PLUS_ALERTS_MODE:-history}
+      FLVX_PLUS_WEIGHT_OBSERVE: ${FLVX_PLUS_WEIGHT_OBSERVE:-}
+      FLVX_PLUS_NOTIFICATION_KEY: ${FLVX_PLUS_NOTIFICATION_KEY:-}
+      FLVX_PLUS_TELEGRAM_TOKEN: ${FLVX_PLUS_TELEGRAM_TOKEN:-}
+      FLVX_PLUS_TELEGRAM_CHAT_ID: ${FLVX_PLUS_TELEGRAM_CHAT_ID:-}
+      FLVX_PLUS_DNSPOD_ZONE: ${FLVX_PLUS_DNSPOD_ZONE:-}
+      FLVX_PLUS_DNSPOD_SECRET_ID: ${FLVX_PLUS_DNSPOD_SECRET_ID:-}
+      FLVX_PLUS_DNSPOD_SECRET_KEY: ${FLVX_PLUS_DNSPOD_SECRET_KEY:-}
+      FLVX_PLUS_DNS_ZONE_ID: ${FLVX_PLUS_DNS_ZONE_ID:-}
+      FLVX_PLUS_DNS_ZONE_NAME: ${FLVX_PLUS_DNS_ZONE_NAME:-}
+      FLVX_PLUS_DNS_TOKEN: ${FLVX_PLUS_DNS_TOKEN:-}
+      FLVX_PLUS_DNS_HEALTH_MODE: ${FLVX_PLUS_DNS_HEALTH_MODE:-}
+      FLVX_PLUS_DNS_HEALTH_NAME: ${FLVX_PLUS_DNS_HEALTH_NAME:-}
+      FLVX_PLUS_DNS_HEALTH_IPS: ${FLVX_PLUS_DNS_HEALTH_IPS:-}
+      FLVX_PLUS_DNS_HEALTH_PORT: ${FLVX_PLUS_DNS_HEALTH_PORT:-}
+      FLVX_PLUS_DNS_HEALTH_TTL: ${FLVX_PLUS_DNS_HEALTH_TTL:-}
+      FLVX_PLUS_DNS_HEALTH_OWNER: ${FLVX_PLUS_DNS_HEALTH_OWNER:-}
+    volumes:
+      - plus_data:/app/data
+      - '${PLUS_AGENT_DIR:?set PLUS_AGENT_DIR (release/manage.sh exports it)}:/app/agent:ro'
+    ports:
+      - '127.0.0.1:${PLUS_BACKEND_PORT:-16365}:6365'
+    healthcheck:
+      test: ['CMD', 'wget', '--no-verbose', '--tries=1', '--spider', 'http://127.0.0.1:6365/flow/test']
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+  frontend:
+    image: flvx-plus/frontend:${PLUS_RELEASE_TAG:?set release tag}
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+    ports:
+      - '127.0.0.1:${PLUS_FRONTEND_PORT:-18080}:80'
+    depends_on:
+      backend:
+        condition: service_healthy
+volumes:
+  plus_data:
+    external: true
+    name: ${PLUS_RELEASE_VOLUME:?set release volume}

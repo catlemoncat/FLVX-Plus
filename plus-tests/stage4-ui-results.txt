@@ -1,0 +1,46 @@
+TAP version 13
+# Subtest: valid weights and legacy strategies
+ok 1 - valid weights and legacy strategies
+  ---
+  duration_ms: 2.420066
+  type: 'test'
+  ...
+# Subtest: invalid weight count, limits and format
+ok 2 - invalid weight count, limits and format
+  ---
+  duration_ms: 0.265233
+  type: 'test'
+  ...
+# Subtest: cost prediction and whole pack rounding
+ok 3 - cost prediction and whole pack rounding
+  ---
+  duration_ms: 0.363669
+  type: 'test'
+  ...
+# Subtest: zero extra cost when quota sufficient
+ok 4 - zero extra cost when quota sufficient
+  ---
+  duration_ms: 0.258086
+  type: 'test'
+  ...
+# Subtest: unknown or invalid input does not fabricate forecast
+ok 5 - unknown or invalid input does not fabricate forecast
+  ---
+  duration_ms: 0.209907
+  type: 'test'
+  ...
+# Subtest: per-node weights and existing policy are preserved
+ok 6 - per-node weights and existing policy are preserved
+  ---
+  duration_ms: 0.23595
+  type: 'test'
+  ...
+1..6
+# tests 6
+# suites 0
+# pass 6
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 104.202964

@@ -1,0 +1,87 @@
+// Test-only storage adapter. Never included in the production backend.
+package repo
+
+import (
+	"go-backend/internal/auth"
+	"sync"
+)
+
+type User struct {
+	ID, CreatedTime, PasswordChangedAt, PlusTOTPStep int64
+	RoleID, Status                                   int
+	User, Pwd, PlusTOTPSecret, PlusRecoveryCodes     string
+}
+type Config struct{ Value string }
+type Repository struct {
+	mu      sync.Mutex
+	Account User
+	configs map[string]string
+}
+
+func (r *Repository) GetUserByID(id int64) (*User, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	u := r.Account
+	if u.ID != id {
+		return nil, nil
+	}
+	return &u, nil
+}
+func (r *Repository) GetUserAuthState(id int64) (*auth.UserAuthState, error) {
+	u, e := r.GetUserByID(id)
+	if u == nil || e != nil {
+		return nil, e
+	}
+	return &auth.UserAuthState{ID: u.ID, RoleID: u.RoleID, Status: u.Status, PasswordChangedAt: u.PasswordChangedAt}, nil
+}
+func (r *Repository) change(u *User, f func(*User)) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if u == nil || r.Account != *u {
+		return false, nil
+	}
+	f(&r.Account)
+	return true, nil
+}
+func (r *Repository) PlusConsumeTOTP(u *User, step int64) (bool, error) {
+	return r.change(u, func(v *User) { v.PlusTOTPStep = step })
+}
+func (r *Repository) PlusConsumeRecovery(u *User, remaining string) (bool, error) {
+	return r.change(u, func(v *User) { v.PlusRecoveryCodes = remaining })
+}
+func (r *Repository) PlusSetTOTP(u *User, secret string, step, now int64, recovery string) (bool, error) {
+	return r.change(u, func(v *User) {
+		v.PlusTOTPSecret = secret
+		v.PlusTOTPStep = step
+		v.PlusRecoveryCodes = recovery
+		v.PasswordChangedAt = now
+		if secret == "" {
+			v.PlusTOTPStep = 0
+			v.PlusRecoveryCodes = ""
+		}
+	})
+}
+func (r *Repository) PlusRotateRecovery(u *User, step, now int64, recovery string) (bool, error) {
+	return r.change(u, func(v *User) { v.PlusTOTPStep = step; v.PasswordChangedAt = now; v.PlusRecoveryCodes = recovery })
+}
+func (r *Repository) PlusResetRecovery(u *User, now int64) (bool, error) {
+	return r.PlusSetTOTP(u, "", 0, now, "")
+}
+func (r *Repository) GetConfigByName(k string) (*Config, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	v, ok := r.configs[k]
+	if !ok {
+		return nil, nil
+	}
+	return &Config{v}, nil
+}
+func (r *Repository) UpsertConfig(k, v string, _ int64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.configs == nil {
+		r.configs = map[string]string{}
+	}
+	r.configs[k] = v
+	return nil
+}

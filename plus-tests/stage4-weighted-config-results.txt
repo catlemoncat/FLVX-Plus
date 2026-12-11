@@ -1,0 +1,12 @@
+?   	go-backend/internal/plus/weighted	[no test files]
+?   	go-backend/internal/relaysecurity	[no test files]
+?   	go-backend/native	[no test files]
+=== RUN   TestPlusWeightedForwardServiceConfigs
+--- PASS: TestPlusWeightedForwardServiceConfigs (0.00s)
+=== RUN   TestPlusWeightedTunnelChain
+--- PASS: TestPlusWeightedTunnelChain (0.00s)
+=== RUN   TestGeneratedWeightsWithNativePickerAndTCP
+350 real TCP connections, generated weights 5:2, native random picker counts=[247 103]
+--- PASS: TestGeneratedWeightsWithNativePickerAndTCP (0.05s)
+PASS
+ok  	go-backend/handler	1.064s

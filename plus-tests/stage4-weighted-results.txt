@@ -1,0 +1,12 @@
+=== RUN   TestParse
+--- PASS: TestParse (0.00s)
+=== RUN   TestApply
+--- PASS: TestApply (0.00s)
+=== RUN   TestLegacyUnchanged
+--- PASS: TestLegacyUnchanged (0.00s)
+=== RUN   TestInvalidNoMutation
+--- PASS: TestInvalidNoMutation (0.00s)
+=== RUN   TestHopWeights
+--- PASS: TestHopWeights (0.00s)
+PASS
+ok  	_/mnt/data/flvx-stage4/flvx-plus/go-backend/internal/plus/weighted	1.015s

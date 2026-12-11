@@ -1,0 +1,73 @@
+TAP version 13
+# Subtest: independent paths: 400/700/1000/1000 -> 400
+ok 1 - independent paths: 400/700/1000/1000 -> 400
+  ---
+  duration_ms: 2.329254
+  type: 'test'
+  ...
+# Subtest: no invented capacity: incomplete input stays unknown
+ok 2 - no invented capacity: incomplete input stays unknown
+  ---
+  duration_ms: 0.544177
+  type: 'test'
+  ...
+# Subtest: direct port forward has entry only before destination
+ok 3 - direct port forward has entry only before destination
+  ---
+  duration_ms: 0.411898
+  type: 'test'
+  ...
+# Subtest: zero capacity and tied bottlenecks
+ok 4 - zero capacity and tied bottlenecks
+  ---
+  duration_ms: 0.327454
+  type: 'test'
+  ...
+# Subtest: same node is not counted twice within a stage; cross-stage reuse is flagged
+ok 5 - same node is not counted twice within a stage; cross-stage reuse is flagged
+  ---
+  duration_ms: 0.311827
+  type: 'test'
+  ...
+# Subtest: empty stage is unknown
+ok 6 - empty stage is unknown
+  ---
+  duration_ms: 0.144152
+  type: 'test'
+  ...
+1..6
+# tests 6
+# suites 0
+# pass 6
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 74.618987
+Parse OK: src/themes/ops-console/index.ts
+Parse OK: src/themes/loader.ts
+Parse OK: src/layouts/admin.tsx
+Parse OK: src/pages/dashboard.tsx
+Parse OK: src/pages/dashboard/components/metric-card.tsx
+Parse OK: src/pages/tunnel.tsx
+Parse OK: src/pages/tunnel/capacity.ts
+Parse OK: src/pages/tunnel/components/capacity-planner.tsx
+=== RUN   TestWeighted
+--- PASS: TestWeighted (0.01s)
+=== RUN   TestStrategies
+--- PASS: TestStrategies (0.00s)
+=== RUN   TestRound
+--- PASS: TestRound (0.00s)
+=== RUN   TestFailureAndQuota
+--- PASS: TestFailureAndQuota (0.00s)
+=== RUN   TestUnknownMetrics
+--- PASS: TestUnknownMetrics (0.00s)
+=== RUN   TestBadInput
+--- PASS: TestBadInput (0.00s)
+=== RUN   TestConcurrent
+--- PASS: TestConcurrent (0.00s)
+PASS
+ok  	_/mnt/data/flvx-dev/flvx-main/go-backend/internal/plus/scheduler	1.044s
+Full upstream backend/agent build: NOT RUN — requires Go >=1.26.10 per go.mod and AGENTS.md; local Go 1.23.2, toolchain download blocked by DNS/network.
+Full upstream frontend build: NOT RUN — pinned Node versions are unavailable (local v22.16.0); pnpm 10.28.1 and dependencies not installed, network unavailable. TS syntax parsing is not full type checking or rendering.
+Production migration/network tests: NOT RUN — no staging server or production DB supplied.

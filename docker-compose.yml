@@ -1,0 +1,95 @@
+# FLVX Plus 一键部署（从源码构建镜像）
+#
+#   推荐：./deploy.sh          自动生成 .env 密钥、构建并启动
+#   手动：cp .env.example .env  填好密钥后  docker compose up -d --build
+#
+# 数据保存在 Docker 卷 flvx_plus_data（SQLite），升级/重建容器不会丢。
+name: flvx-plus
+
+services:
+  backend:
+    build:
+      context: ./go-backend
+    image: flvx-plus/backend:local
+    container_name: flvx-plus-backend
+    restart: unless-stopped
+    environment:
+      # 由 deploy.sh 管理更新，禁止面板内「一键升级」用上游镜像覆盖本版本
+      FLVX_PLUS_RELEASE_MANAGED: "1"
+      # 节点安装脚本与 Agent 二进制由本面板自托管分发（bash deploy.sh agent 生成 ./agent 目录）。
+      # 留空 FLVX_PLUS_AGENT_DIR 可退回本仓库 GitHub Releases 分发（需要先发布 Release）。
+      FLVX_PLUS_AGENT_DIR: ${FLVX_PLUS_AGENT_DIR-/app/agent}
+      FLVX_PLUS_AGENT_BASE_URL: ${FLVX_PLUS_AGENT_BASE_URL:-}
+      # 本项目自己的 GitHub 仓库与可选加速代理（默认关闭）。只在 FLVX_PLUS_AGENT_DIR 为空
+      # （退回 GitHub Releases 分发 Agent）或使用面板一键升级时才会访问 GitHub。
+      FLVX_GITHUB_REPO: ${FLVX_GITHUB_REPO:-catlemoncat/FLVX-Plus}
+      FLVX_GITHUB_PROXY_URL: ${FLVX_GITHUB_PROXY_URL:-}
+      FLVX_GITHUB_PROXY_ENABLED: ${FLVX_GITHUB_PROXY_ENABLED:-false}
+      DB_TYPE: ${DB_TYPE:-sqlite}
+      DB_PATH: /app/data/gost.db
+      DATABASE_URL: ${DATABASE_URL:-}
+      SERVER_ADDR: ":6365"
+      TZ: ${TZ:-Asia/Shanghai}
+      FLUX_VERSION: ${FLVX_VERSION:-plus-local}
+      JWT_SECRET: ${JWT_SECRET:?请先运行 ./deploy.sh 或在 .env 里设置 JWT_SECRET}
+      FLVX_WEBAUTHN_ORIGIN: ${PANEL_URL:-}
+      FLVX_PLUS_TOTP_KEY: ${FLVX_PLUS_TOTP_KEY:-}
+      FLVX_PLUS_NOTIFICATION_KEY: ${FLVX_PLUS_NOTIFICATION_KEY:-}
+      FLVX_PLUS_ALERTS_MODE: ${FLVX_PLUS_ALERTS_MODE:-history}
+      FLVX_PLUS_WEIGHT_OBSERVE: ${FLVX_PLUS_WEIGHT_OBSERVE:-}
+      FLVX_PLUS_TELEGRAM_TOKEN: ${FLVX_PLUS_TELEGRAM_TOKEN:-}
+      FLVX_PLUS_TELEGRAM_CHAT_ID: ${FLVX_PLUS_TELEGRAM_CHAT_ID:-}
+      FLVX_PLUS_DNSPOD_ZONE: ${FLVX_PLUS_DNSPOD_ZONE:-}
+      FLVX_PLUS_DNSPOD_SECRET_ID: ${FLVX_PLUS_DNSPOD_SECRET_ID:-}
+      FLVX_PLUS_DNSPOD_SECRET_KEY: ${FLVX_PLUS_DNSPOD_SECRET_KEY:-}
+      FLVX_PLUS_DNS_ZONE_ID: ${FLVX_PLUS_DNS_ZONE_ID:-}
+      FLVX_PLUS_DNS_ZONE_NAME: ${FLVX_PLUS_DNS_ZONE_NAME:-}
+      FLVX_PLUS_DNS_TOKEN: ${FLVX_PLUS_DNS_TOKEN:-}
+      FLVX_PLUS_DNS_HEALTH_MODE: ${FLVX_PLUS_DNS_HEALTH_MODE:-off}
+      FLVX_PLUS_DNS_HEALTH_NAME: ${FLVX_PLUS_DNS_HEALTH_NAME:-}
+      FLVX_PLUS_DNS_HEALTH_IPS: ${FLVX_PLUS_DNS_HEALTH_IPS:-}
+      FLVX_PLUS_DNS_HEALTH_PORT: ${FLVX_PLUS_DNS_HEALTH_PORT:-}
+      FLVX_PLUS_DNS_HEALTH_TTL: ${FLVX_PLUS_DNS_HEALTH_TTL:-300}
+      FLVX_PLUS_DNS_HEALTH_OWNER: ${FLVX_PLUS_DNS_HEALTH_OWNER:-}
+    volumes:
+      - flvx_plus_data:/app/data
+      - ./agent:/app/agent:ro
+    ports:
+      # 节点（agent）上报和 WebSocket 也可以直接走前端端口；需要兼容旧节点时保留此端口
+      - "${BACKEND_BIND:-0.0.0.0}:${BACKEND_PORT:-6365}:6365"
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:6365/flow/test"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+
+  frontend:
+    build:
+      context: ./vite-frontend
+      # 低内存服务器（<1 GB）编译不过前端时，在 .env 设置
+      # FLVX_FRONTEND_DOCKERFILE=Dockerfile.prebuilt，直接打包已上传的 vite-frontend/dist
+      dockerfile: ${FLVX_FRONTEND_DOCKERFILE:-Dockerfile}
+    image: flvx-plus/frontend:local
+    container_name: flvx-plus-frontend
+    restart: unless-stopped
+    ports:
+      - "${PANEL_BIND:-0.0.0.0}:${PANEL_PORT:-6366}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+
+volumes:
+  flvx_plus_data:
+    name: flvx_plus_data

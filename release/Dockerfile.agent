@@ -1,0 +1,13 @@
+# syntax=docker/dockerfile:1
+# Cross-compiles the agent for the requested --platform (linux/amd64, linux/arm64).
+# Output is a single file named gost-<arch> so the panel can serve it directly.
+FROM --platform=$BUILDPLATFORM golang:1.26.10-bookworm AS builder
+WORKDIR /src
+COPY . .
+ARG TARGETOS
+ARG TARGETARCH
+ARG AGENT_VERSION=plus-local
+RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} \
+    go build -trimpath -ldflags="-s -w -X main.version=${AGENT_VERSION}" -o /out/gost-${TARGETARCH:-amd64} .
+FROM scratch AS artifact
+COPY --from=builder /out/ /

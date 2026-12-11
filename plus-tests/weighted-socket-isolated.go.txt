@@ -1,0 +1,33 @@
+package handler
+
+import (
+ "encoding/json"
+ "fmt"
+ "io"
+ "net"
+ "testing"
+ "time"
+ native "go-backend/native"
+)
+
+// Test generated metadata through the original native weighted random helper,
+// with real loopback targets. The test driver is not the GOST forwarding agent.
+func TestGeneratedWeightsWithNativePickerAndTCP(t *testing.T) {
+ addresses := []string{}
+ for i:=0;i<2;i++ {
+  l,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)};defer l.Close()
+  addresses=append(addresses,l.Addr().String())
+  go func(l net.Listener, id byte){for {c,e:=l.Accept();if e!=nil{return};c.SetDeadline(time.Now().Add(time.Second));c.Write([]byte{id});c.Close()}}(l,byte(i))
+ }
+ services:=buildForwardServiceConfigs("local",&forwardRecord{RemoteAddr:addresses[0]+","+addresses[1],Strategy:"weighted:5,2"},nil,&nodeRecord{TCPListenAddr:"127.0.0.1",UDPListenAddr:"127.0.0.1"},30000,"",forwardRuntimeLimiters{})
+ data,err:=json.Marshal(services[0]["forwarder"]);if err!=nil{t.Fatal(err)}
+ var config struct {Nodes []struct{Addr string; Metadata map[string]int};Selector struct{Strategy string}}
+ if err:=json.Unmarshal(data,&config);err!=nil{t.Fatal(err)}
+ if config.Selector.Strategy!="rand"{t.Fatal(config)}
+ picker:=native.NewRandomWeighted[int]();for i,n:=range config.Nodes{picker.Add(i,n.Metadata["weight"])}
+ counts:=[2]int{}
+ for j:=0;j<350;j++ {i:=picker.Next();c,err:=net.DialTimeout("tcp",config.Nodes[i].Addr,time.Second);if err!=nil{t.Fatal(err)};c.SetDeadline(time.Now().Add(time.Second));buf:=[]byte{0};_,err=io.ReadFull(c,buf);c.Close();if err!=nil||int(buf[0])!=i{t.Fatalf("target mismatch %v %v",buf,err)};counts[i]++}
+ // Probabilistic distribution: tolerate ordinary random variation.
+ if counts[0]<195||counts[0]>300{t.Fatalf("unexpected distribution: %v",counts)}
+ fmt.Printf("350 real TCP connections, generated weights 5:2, native random picker counts=%v\n",counts)
+}

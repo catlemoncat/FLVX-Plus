@@ -1,0 +1,5 @@
+# 配合 Dockerfile.prebuilt 使用（BuildKit 会优先读取 <Dockerfile 名>.dockerignore）。
+# 默认的 .dockerignore 排除了 dist/，这里反过来：只把 dist/ 和 nginx.conf 送进构建上下文。
+*
+!dist
+!nginx.conf

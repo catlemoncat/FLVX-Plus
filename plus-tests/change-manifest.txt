@@ -1,0 +1,20 @@
+Modified upstream files:
+vite-frontend/src/layouts/admin.tsx
+vite-frontend/src/pages/dashboard/components/metric-card.tsx
+vite-frontend/src/pages/dashboard.tsx
+vite-frontend/src/pages/tunnel.tsx
+vite-frontend/src/themes/loader.ts
+
+Added files:
+FLVX-PLUS-DEV.md
+go-backend/internal/plus/scheduler/scheduler.go
+go-backend/internal/plus/scheduler/scheduler_test.go
+plus-tests/capacity.test.cjs
+plus-tests/results.txt
+plus-tests/test-capacity.sh
+vite-frontend/src/pages/tunnel/capacity.ts
+vite-frontend/src/pages/tunnel/components/capacity-planner.tsx
+vite-frontend/src/themes/ops-console/index.ts
+plus-tests/change-manifest.txt
+
+Excluded upstream prebuilt binary: go-backend/cmd/paneld/paneld
