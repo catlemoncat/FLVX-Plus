@@ -185,8 +185,8 @@ ensure_agent() {
 
 wait_healthy() {
   printf '等待后端就绪'
-  local i status
-  for i in $(seq 1 60); do
+  local status
+  for _ in $(seq 1 60); do
     status="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$BACKEND_CONTAINER" 2>/dev/null || echo missing)"
     case "$status" in
       healthy) echo; c_green "后端已就绪"; return 0 ;;
@@ -245,7 +245,8 @@ cmd_backup_inner() {
   docker volume inspect "$DATA_VOLUME" >/dev/null 2>&1 || return 1
   docker image inspect "$BACKEND_IMAGE" >/dev/null 2>&1 || return 1
   mkdir -p backups
-  local name="flvx-data-$(date +%Y%m%d-%H%M%S).tar.gz" was_running=0
+  local name was_running=0
+  name="flvx-data-$(date +%Y%m%d-%H%M%S).tar.gz"
   if [ "$(docker inspect -f '{{.State.Running}}' "$BACKEND_CONTAINER" 2>/dev/null || echo false)" = "true" ]; then
     was_running=1
     compose stop backend >/dev/null

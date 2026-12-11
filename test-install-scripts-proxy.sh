@@ -1,4 +1,6 @@
 #!/bin/bash
+# shellcheck disable=SC2034,SC1090
+# SC2034: 这些变量由被 source 进来的 install.sh 函数读取；SC1090: source 的是去掉主函数后的临时副本。
 set -euo pipefail
 
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

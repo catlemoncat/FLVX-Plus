@@ -345,8 +345,7 @@ smoke_test_binary() {
 
 # 等待服务进入运行状态（最多约 10 秒）
 wait_flux_agent_active() {
-  local i
-  for i in 1 2 3 4 5 6 7 8 9 10; do
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
     if flux_agent_service_is_active; then
       return 0
     fi

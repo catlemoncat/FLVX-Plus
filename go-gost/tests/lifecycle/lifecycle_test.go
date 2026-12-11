@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -57,7 +58,7 @@ func TestAgentStartupAndFailedReloadPreservePanelRules(t *testing.T) {
 		defer c.Close()
 		ready.Do(func() { close(wsReady) })
 		panelConnections <- c
-		if err := c.WriteJSON(map[string]any{"type": "AddService", "requestId": "early-rule", "data": []any{service("70_1_0", early)}}); err != nil {
+		if err := c.WriteMessage(websocket.TextMessage, encryptCommand(t, map[string]any{"type": "AddService", "requestId": "early-rule", "data": []any{service("70_1_0", early)}})); err != nil {
 			return
 		}
 		for {
@@ -177,7 +178,7 @@ func TestAgentStartupAndFailedReloadPreservePanelRules(t *testing.T) {
 	}
 	time.Sleep(50 * time.Millisecond)
 	panelConn := <-panelConnections
-	if err := panelConn.WriteJSON(map[string]any{"type": "DeleteService", "requestId": "slow-body-check", "data": map[string]any{"services": []string{"70_1_0"}}}); err != nil {
+	if err := panelConn.WriteMessage(websocket.TextMessage, encryptCommand(t, map[string]any{"type": "DeleteService", "requestId": "slow-body-check", "data": map[string]any{"services": []string{"70_1_0"}}})); err != nil {
 		t.Fatal(err)
 	}
 	await(t, "WS mutation despite slow API upload", func() bool { return !listening(early) })
@@ -310,4 +311,42 @@ func decodeResponse(t *testing.T, payload []byte) map[string]any {
 		return nil
 	}
 	return env
+}
+
+// encryptCommand wraps a panel command the way the real panel does once the
+// node has a secret: the command (with its issue time "ts") is AES-GCM
+// encrypted under sha256(secret) and carried in an encrypted envelope. The
+// agent rejects plaintext frames and commands without requestId/ts.
+func encryptCommand(t *testing.T, command map[string]any) []byte {
+	t.Helper()
+	if _, ok := command["ts"]; !ok {
+		command["ts"] = time.Now().UnixMilli()
+	}
+	plain, err := json.Marshal(command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := sha256.Sum256([]byte("audit-secret"))
+	block, err := aes.NewCipher(hash[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		t.Fatal(err)
+	}
+	sealed := gcm.Seal(nil, nonce, plain, nil)
+	envelope, err := json.Marshal(map[string]any{
+		"encrypted": true,
+		"data":      base64.StdEncoding.EncodeToString(append(nonce, sealed...)),
+		"timestamp": time.Now().Unix(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return envelope
 }
