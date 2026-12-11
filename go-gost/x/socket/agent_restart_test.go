@@ -165,14 +165,10 @@ func TestAgentCommandsManagerLaunch(t *testing.T) {
 					})
 				}}
 				fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if r.URL.Path == "/checksum" {
-						fmt.Fprint(w, abcSHA256)
-					} else {
-						fmt.Fprint(w, "abc")
-					}
+					fmt.Fprint(w, "abc")
 				}))
 				defer fixture.Close()
-				response := routeAgentOperation(t, reporter, operation, map[string]string{"downloadUrl": fixture.URL + "/binary", "checksumUrl": fixture.URL + "/checksum"})
+				response := routeAgentOperation(t, reporter, operation, upgradeCommandData(fixture.URL+"/binary"))
 				if mode == "missing" || mode == "rejected" {
 					if response.Success {
 						t.Fatal("accepted failed manager launch")
@@ -232,7 +228,7 @@ func TestAgentRestartScriptFailureOrdering(t *testing.T) {
 				writeAgentFixture(t, filepath.Join(dir, "mv"), "#!/bin/sh\nexit 23\n")
 				t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 			}
-			cmd := exec.Command("/bin/sh", "-c", buildManagedAgentRestartScript(agentServiceManager{kind: "openrc", control: control}, staged, binary, true))
+			cmd := exec.Command("/bin/sh", "-c", buildManagedAgentRestartScript(agentServiceManager{kind: "openrc", control: control}, staged, binary))
 			if err := cmd.Run(); err == nil {
 				t.Fatal("expected failed stop/replacement")
 			}
@@ -260,14 +256,10 @@ func TestUpgradeAgentBackupFailurePreservesExistingBackup(t *testing.T) {
 	called := false
 	reporter := &WebSocketReporter{upgradeBinaryPath: binary, startUpgradeRestart: func(string, string) error { called = true; return nil }}
 	fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/checksum" {
-			fmt.Fprint(w, abcSHA256)
-		} else {
-			fmt.Fprint(w, "abc")
-		}
+		fmt.Fprint(w, "abc")
 	}))
 	defer fixture.Close()
-	response := routeAgentOperation(t, reporter, "UpgradeAgent", map[string]string{"downloadUrl": fixture.URL + "/binary", "checksumUrl": fixture.URL + "/checksum"})
+	response := routeAgentOperation(t, reporter, "UpgradeAgent", upgradeCommandData(fixture.URL+"/binary"))
 	if response.Success || called {
 		t.Fatal("upgrade accepted without backup")
 	}
@@ -309,7 +301,7 @@ func TestAgentRestartScriptRejectsDirectoryDestination(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeAgentFixture(t, staged, "replacement")
-	script := buildManagedAgentRestartScript(agentServiceManager{kind: "openrc", control: "/usr/bin/true"}, staged, binary, false)
+	script := buildManagedAgentRestartScript(agentServiceManager{kind: "openrc", control: "/usr/bin/true"}, staged, binary)
 	if err := exec.Command("/bin/sh", "-c", script).Run(); err == nil {
 		t.Fatal("accepted directory destination")
 	}
@@ -319,11 +311,25 @@ func TestAgentRestartScriptRejectsDirectoryDestination(t *testing.T) {
 	}
 }
 
-func TestOpenRCRestartNeverCleansSystemdLegacyService(t *testing.T) {
-	script := buildManagedAgentRestartScript(agentServiceManager{kind: "openrc", control: "rc-service"}, "staged", "binary", true)
-	for _, forbidden := range []string{"systemctl", "gost", "daemon-reload", "/etc/systemd"} {
-		if strings.Contains(script, forbidden) {
-			t.Fatalf("OpenRC helper contains %s: %s", forbidden, script)
+// upgradeCommandData builds an UpgradeAgent payload for a fixture that serves
+// "abc" as the binary, with the mandatory per-arch checksum.
+func upgradeCommandData(downloadURL string) map[string]any {
+	return map[string]any{
+		"downloadUrl": downloadURL,
+		"checksums":   map[string]string{runtime.GOARCH: abcSHA256},
+	}
+}
+
+func TestRestartHelpersNeverTouchOtherSoftware(t *testing.T) {
+	for _, manager := range []agentServiceManager{
+		{kind: "openrc", control: "rc-service"},
+		{kind: "systemd", control: "systemctl", runner: "systemd-run"},
+	} {
+		script := buildManagedAgentRestartScript(manager, "staged", "binary")
+		for _, forbidden := range []string{"gost", "daemon-reload", "/etc/systemd", "/usr/local/bin"} {
+			if strings.Contains(script, forbidden) {
+				t.Fatalf("%s helper contains %s: %s", manager.kind, forbidden, script)
+			}
 		}
 	}
 }

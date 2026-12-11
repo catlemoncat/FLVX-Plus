@@ -13,7 +13,6 @@ import (
 const (
 	upgradeMaxBinaryBytes     int64 = 512 << 20
 	upgradeDownloadTimeout          = 15 * time.Minute
-	upgradeChecksumTimeout          = 30 * time.Second
 	upgradeResponseHeaderWait       = 30 * time.Second
 )
 
@@ -24,14 +23,5 @@ var upgradeDownloadClient = &http.Client{
 		ResponseHeaderTimeout: upgradeResponseHeaderWait,
 		TLSHandshakeTimeout:   15 * time.Second,
 		ExpectContinueTimeout: time.Second,
-	},
-}
-
-var upgradeChecksumClient = &http.Client{
-	Timeout: upgradeChecksumTimeout,
-	Transport: &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
-		ResponseHeaderTimeout: 15 * time.Second,
-		TLSHandshakeTimeout:   15 * time.Second,
 	},
 }

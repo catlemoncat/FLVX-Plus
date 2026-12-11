@@ -13,14 +13,14 @@ import (
 // Panel commands arrive inside an AES-GCM envelope. GCM authenticates the
 // payload but does nothing against an on-path attacker that captured a whole
 // envelope and sends it again later (for example a Delete/Pause/UpgradeAgent
-// command observed while the agent had fallen back to ws://). The outer
+// command observed while the agent talked to the panel over ws://). The outer
 // "timestamp" field is plaintext and therefore worthless for this purpose.
 //
-// The panel now puts the issue time ("ts", Unix milliseconds) inside the
-// encrypted payload, next to the requestId. The agent rejects commands whose
-// issue time is outside the allowed clock skew and any requestId it has
-// already seen within the replay memory window. Panels that predate the "ts"
-// field still get requestId de-duplication.
+// The panel puts the issue time ("ts", Unix milliseconds) inside the
+// encrypted payload, next to the requestId. Both are mandatory: the agent
+// fails closed and rejects commands without them, commands whose issue time
+// is outside the allowed clock skew, and any requestId it has already seen
+// within the replay memory window.
 
 const (
 	defaultCommandMaxClockSkew = 5 * time.Minute
@@ -56,19 +56,21 @@ func (g *replayGuard) check(requestID string, issuedAtMillis int64, now time.Tim
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	skew := g.skew()
-	if issuedAtMillis != 0 {
-		drift := now.Sub(time.UnixMilli(issuedAtMillis))
-		if drift > skew || drift < -skew {
-			return fmt.Sprintf("命令签发时间与节点本机时间相差 %s，超过允许的 %s；已拒绝执行，请检查面板与节点的时间同步（NTP）",
-				drift.Round(time.Second), skew)
-		}
-	}
-
 	requestID = strings.TrimSpace(requestID)
 	if requestID == "" {
-		return ""
+		return "命令缺少 requestId，已拒绝执行（面板版本过旧或消息被篡改）"
 	}
+	if issuedAtMillis <= 0 {
+		return "命令缺少签发时间 ts，已拒绝执行（面板版本过旧或消息被篡改）"
+	}
+
+	skew := g.skew()
+	drift := now.Sub(time.UnixMilli(issuedAtMillis))
+	if drift > skew || drift < -skew {
+		return fmt.Sprintf("命令签发时间与节点本机时间相差 %s，超过允许的 %s；已拒绝执行，请检查面板与节点的时间同步（NTP）",
+			drift.Round(time.Second), skew)
+	}
+
 	if g.seen == nil {
 		g.seen = make(map[string]time.Time)
 	}

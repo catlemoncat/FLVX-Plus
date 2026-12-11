@@ -66,9 +66,36 @@ func (s *Stats) Get(kind stats.Kind) uint64 {
 	return 0
 }
 
-func (s *Stats) ResetTraffic(reportedInputBytes, reportedOutputBytes uint64) {
-	s.inputBytes.Store(reportedInputBytes)
-	s.outputBytes.Store(reportedOutputBytes)
+// Sub atomically subtracts n from a counter. Unlike Get-then-Store it cannot
+// lose bytes that handlers add concurrently between the read and the write.
+func (s *Stats) Sub(kind stats.Kind, n uint64) {
+	if s == nil || n == 0 {
+		return
+	}
+	// Two's complement: adding -n modulo 2^64.
+	delta := ^(n - 1)
+	switch kind {
+	case stats.KindTotalConns:
+		s.totalConns.Add(delta)
+	case stats.KindCurrentConns:
+		s.currentConns.Add(delta)
+	case stats.KindInputBytes:
+		s.inputBytes.Add(delta)
+	case stats.KindOutputBytes:
+		s.outputBytes.Add(delta)
+	case stats.KindTotalErrs:
+		s.totalErrs.Add(delta)
+	}
+}
+
+// SubTraffic atomically removes the bytes that have already been handed to the
+// traffic reporter, leaving whatever arrived in the meantime in place.
+func (s *Stats) SubTraffic(reportedInputBytes, reportedOutputBytes uint64) {
+	if s == nil {
+		return
+	}
+	s.Sub(stats.KindInputBytes, reportedInputBytes)
+	s.Sub(stats.KindOutputBytes, reportedOutputBytes)
 }
 
 func (s *Stats) Reset() {

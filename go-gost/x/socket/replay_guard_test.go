@@ -40,26 +40,35 @@ func TestReplayGuardRejectsStaleAndFutureTimestamps(t *testing.T) {
 	}
 }
 
-func TestReplayGuardLegacyPanelWithoutTimestampStillDeduplicates(t *testing.T) {
+// The panel always sends ts and requestId inside the encrypted payload; a
+// command without them cannot be checked for replay and is refused.
+func TestReplayGuardFailsClosedWithoutTimestampOrRequestID(t *testing.T) {
 	g := &replayGuard{maxSkew: time.Minute}
 	now := time.Now()
-	if reason := g.check("legacy", 0, now); reason != "" {
-		t.Fatalf("legacy command without ts must pass once, got %q", reason)
+	if reason := g.check("no-ts", 0, now); reason == "" || !strings.Contains(reason, "ts") {
+		t.Fatalf("command without ts must be rejected with a clear message, got %q", reason)
 	}
-	if reason := g.check("legacy", 0, now.Add(time.Second)); reason == "" {
-		t.Fatal("legacy duplicate must still be rejected")
+	if reason := g.check("negative-ts", -5, now); reason == "" {
+		t.Fatal("command with a negative ts must be rejected")
 	}
-	if reason := g.check("", 0, now); reason != "" {
-		t.Fatalf("messages without requestId are left to the regular parser, got %q", reason)
+	if reason := g.check("", now.UnixMilli(), now); reason == "" || !strings.Contains(reason, "requestId") {
+		t.Fatalf("command without requestId must be rejected with a clear message, got %q", reason)
+	}
+	if reason := g.check("   ", now.UnixMilli(), now); reason == "" {
+		t.Fatal("blank requestId must be rejected")
+	}
+	// A rejected command must not consume its requestId.
+	if reason := g.check("no-ts", now.UnixMilli(), now); reason != "" {
+		t.Fatalf("requestId of a rejected command must still be usable, got %q", reason)
 	}
 }
 
 func TestReplayGuardForgetsRequestIDsAfterMemoryWindow(t *testing.T) {
 	g := &replayGuard{maxSkew: time.Minute}
 	now := time.Now()
-	g.check("req", 0, now)
+	g.check("req", now.UnixMilli(), now)
 	later := now.Add(3 * time.Minute)
-	if reason := g.check("req", 0, later); reason != "" {
+	if reason := g.check("req", later.UnixMilli(), later); reason != "" {
 		t.Fatalf("requestId older than the memory window must be forgotten, got %q", reason)
 	}
 }
@@ -101,6 +110,18 @@ func TestRejectReplayedCommandSendsFailureResponse(t *testing.T) {
 		t.Fatal(err)
 	}
 	if response.Type != "DeleteServiceResponse" || response.Success || response.RequestId != "7_1" {
+		t.Fatalf("unexpected rejection response: %+v", response)
+	}
+
+	// A command without ts is refused up front with a failure response.
+	legacy, _ := json.Marshal(map[string]any{"type": "DeleteService", "requestId": "legacy", "data": []string{"svc"}})
+	if !reporter.rejectReplayedCommand(legacy) {
+		t.Fatal("command without ts must be rejected")
+	}
+	if err := reader.ReadJSON(&response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Success || response.RequestId != "legacy" || !strings.Contains(response.Message, "ts") {
 		t.Fatalf("unexpected rejection response: %+v", response)
 	}
 }

@@ -1,12 +1,11 @@
 package socket
 
 import (
-	"bytes"
-	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand"
@@ -14,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"strconv"
@@ -23,6 +23,7 @@ import (
 
 	"github.com/go-gost/x/config"
 	"github.com/go-gost/x/internal/util/crypto"
+	"github.com/go-gost/x/internal/util/localconfig"
 	"github.com/go-gost/x/service"
 	"github.com/gorilla/websocket"
 	"github.com/shirou/gopsutil/v3/cpu"
@@ -154,6 +155,25 @@ const (
 	maxConcurrentTCPPings       = 8
 	maxConcurrentReadCommands   = 16
 	maxQueuedMutationCommands   = 256
+	// minReconnectDelay is waited after an established connection drops, so a
+	// panel that accepts the handshake and then closes cannot make the agent
+	// hammer it in a tight loop.
+	minReconnectDelay = 2 * time.Second
+	// A connection that lived shorter than this counts as a failure for the
+	// purpose of backoff growth.
+	shortConnectionThreshold = 30 * time.Second
+	// wsReadLimit bounds a single inbound frame; panel commands are small.
+	wsReadLimit = 4 << 20
+	// maxPendingResponses bounds how many undelivered command responses are kept
+	// across a reconnect so the panel does not re-run a mutation that already
+	// succeeded.
+	maxPendingResponses = 64
+	// Diagnostic probe limits (TcpPing / UdpPing / ServiceMonitorCheck).
+	maxProbeCount   = 20
+	maxProbeTimeout = 10 * time.Second
+	// defaultAgentBinaryPath is where the installer places the agent. Used
+	// only when the running executable cannot be resolved.
+	defaultAgentBinaryPath = "/etc/flux_agent/flux_agent"
 )
 
 type WebSocketReporter struct {
@@ -162,29 +182,41 @@ type WebSocketReporter struct {
 	startUpgradeRestart func(string, string) error
 	detectAgentManager  func() (agentServiceManager, error)
 
-	url               string
-	addr              string // 保存服务器地址
-	secret            string // 保存密钥
-	version           string // 保存版本号
-	http              int
-	tls               int
-	socks             int
-	preferredWSScheme string
-	conn              *websocket.Conn
-	curBackoff        time.Duration // 当前重连退避间隔
-	pingInterval      time.Duration
-	configInterval    time.Duration
-	ctx               context.Context
-	cancel            context.CancelFunc
-	connected         bool
-	connecting        bool              // 正在连接状态
-	connMutex         sync.Mutex        // 连接状态锁
-	aesCrypto         *crypto.AESCrypto // AES加密器
-	tcpPingSem        chan struct{}     // 限制诊断探测并发，避免离线目标耗尽连接
-	readCommandSem    chan struct{}     // 限制只读命令并发，避免诊断请求耗尽资源
-	mutationQueue     chan CommandMessage
-	workers           sync.WaitGroup
-	replay            replayGuard // rejects replayed / stale command envelopes
+	url            string
+	addr           string // 保存服务器地址
+	secret         string // 保存密钥
+	version        string // 保存版本号
+	http           int
+	tls            int
+	socks          int
+	scheme         *service.PanelScheme // shared TLS/plain decision (nil → global)
+	conn           *websocket.Conn
+	connGen        uint64        // incremented per established connection; guards stale readers
+	curBackoff     time.Duration // 当前重连退避间隔
+	pingInterval   time.Duration
+	configInterval time.Duration
+	ctx            context.Context
+	cancel         context.CancelFunc
+	connected      bool
+	connecting     bool              // 正在连接状态
+	connMutex      sync.Mutex        // 连接状态锁
+	aesCrypto      *crypto.AESCrypto // AES加密器
+	tcpPingSem     chan struct{}     // 限制诊断探测并发（TCP/UDP），避免离线目标耗尽连接
+	readCommandSem chan struct{}     // 限制只读命令并发，避免诊断请求耗尽资源
+	mutationQueue  chan CommandMessage
+	workers        sync.WaitGroup
+	replay         replayGuard // rejects replayed / stale command envelopes
+	// pendingResponses holds command responses that could not be written
+	// because the connection was down; flushed on the next connect.
+	pendingResponses []CommandResponse
+}
+
+// schemeResolver returns the shared TLS/plain resolver for this reporter.
+func (w *WebSocketReporter) schemeResolver() *service.PanelScheme {
+	if w != nil && w.scheme != nil {
+		return w.scheme
+	}
+	return service.GlobalPanelScheme()
 }
 
 // wsNodeSecretHeader carries the node secret during the WebSocket handshake.
@@ -280,49 +312,84 @@ func backoffWithJitter(base time.Duration) time.Duration {
 // run 主运行循环
 func (w *WebSocketReporter) run() {
 	for {
-		select {
-		case <-w.ctx.Done():
+		if w.ctx.Err() != nil {
 			return
-		default:
-			// 检查连接状态，避免重复连接
-			w.connMutex.Lock()
-			needConnect := !w.connected && !w.connecting
-			w.connMutex.Unlock()
+		}
 
-			if needConnect {
-				if err := w.connect(); err != nil {
-					wait := backoffWithJitter(w.curBackoff)
-					fmt.Printf("❌ WebSocket连接失败: %v，%v后重试\n", err, wait)
-					// 指数退避：翻倍当前退避间隔，上限 maxBackoff
-					w.curBackoff *= 2
-					if w.curBackoff > maxBackoff {
-						w.curBackoff = maxBackoff
-					}
-					select {
-					case <-time.After(wait):
-						continue
-					case <-w.ctx.Done():
-						return
-					}
-				}
-				// 连接成功：重置退避
-				w.curBackoff = initialBackoff
-			}
+		// 检查连接状态，避免重复连接
+		w.connMutex.Lock()
+		needConnect := !w.connected && !w.connecting
+		w.connMutex.Unlock()
 
-			// 连接成功，开始发送消息
-			if w.connected {
-				w.handleConnection()
-			} else {
+		if needConnect {
+			if err := w.connect(); err != nil {
 				wait := backoffWithJitter(w.curBackoff)
-				// 如果连接失败，等待重试
-				select {
-				case <-time.After(wait):
-					continue
-				case <-w.ctx.Done():
+				fmt.Printf("❌ WebSocket连接失败: %v，%v后重试\n", err, wait)
+				w.growBackoff()
+				if !w.sleep(wait) {
 					return
 				}
+				continue
 			}
 		}
+
+		w.connMutex.Lock()
+		isConnected := w.connected
+		w.connMutex.Unlock()
+		if !isConnected {
+			if !w.sleep(backoffWithJitter(w.curBackoff)) {
+				return
+			}
+			continue
+		}
+
+		// 连接成功，开始发送消息；返回即连接已断开
+		started := time.Now()
+		w.handleConnection()
+		if w.ctx.Err() != nil {
+			return
+		}
+
+		// A connection that died quickly after the handshake is treated like a
+		// failed attempt so the backoff keeps growing; a long-lived one resets it.
+		// Either way never reconnect without a pause.
+		if time.Since(started) < shortConnectionThreshold {
+			w.growBackoff()
+		} else {
+			w.curBackoff = initialBackoff
+		}
+		wait := backoffWithJitter(w.curBackoff)
+		if wait < minReconnectDelay {
+			wait = minReconnectDelay
+		}
+		fmt.Printf("🔁 WebSocket连接断开，%v后重连\n", wait.Round(time.Millisecond))
+		if !w.sleep(wait) {
+			return
+		}
+	}
+}
+
+// growBackoff doubles the reconnect backoff up to maxBackoff.
+func (w *WebSocketReporter) growBackoff() {
+	if w.curBackoff < initialBackoff {
+		w.curBackoff = initialBackoff
+	}
+	w.curBackoff *= 2
+	if w.curBackoff > maxBackoff {
+		w.curBackoff = maxBackoff
+	}
+}
+
+// sleep waits for d or until the reporter is stopped; it reports false when
+// the reporter is stopping.
+func (w *WebSocketReporter) sleep(d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return true
+	case <-w.ctx.Done():
+		return false
 	}
 }
 
@@ -352,11 +419,13 @@ func (w *WebSocketReporter) connect() error {
 	}
 
 	cfg := LocalConfig{Http: w.http, Tls: w.tls, Socks: w.socks}
-	if b, err := os.ReadFile("config.json"); err == nil {
+	if b, err := os.ReadFile(localconfig.DefaultPath); err == nil {
 		_ = json.Unmarshal(b, &cfg)
 	}
 
-	candidates := buildWebSocketCandidates(w.addr, w.version, cfg.Http, cfg.Tls, cfg.Socks, w.preferredWSScheme)
+	resolver := w.schemeResolver()
+	_, explicitScheme := normalizeReporterAddress(w.addr)
+	candidates := buildWebSocketCandidates(w.addr, w.version, cfg.Http, cfg.Tls, cfg.Socks, resolver)
 
 	dialer := *websocket.DefaultDialer
 	dialer.HandshakeTimeout = 10 * time.Second
@@ -374,7 +443,7 @@ func (w *WebSocketReporter) connect() error {
 		if !rejected {
 			return err
 		}
-		legacy := buildLegacyWebSocketCandidates(w.addr, w.secret, w.version, cfg.Http, cfg.Tls, cfg.Socks, w.preferredWSScheme)
+		legacy := buildLegacyWebSocketCandidates(w.addr, w.secret, w.version, cfg.Http, cfg.Tls, cfg.Socks, resolver)
 		fmt.Printf("⚠️ Header 鉴权被面板拒绝 (%v)，回退到旧版 URL 参数鉴权；该方式会把节点密钥写入反向代理访问日志，请升级面板\n", err)
 		conn, usedURL, err = dialWebSocketWithFallback(&dialer, legacy, nil)
 		if err != nil {
@@ -388,11 +457,15 @@ func (w *WebSocketReporter) connect() error {
 		return nil
 	}
 
+	// The scheme family that just worked is pinned (persistently) for an
+	// address without an explicit scheme; a TLS pin is never downgraded.
+	resolver.Pin(explicitScheme, detectWebSocketScheme(usedURL))
+
+	w.connGen++
+	gen := w.connGen
 	w.conn = conn
 	w.connected = true
-	if scheme := detectWebSocketScheme(usedURL); scheme != "" {
-		w.preferredWSScheme = scheme
-	}
+	conn.SetReadLimit(wsReadLimit)
 	_ = conn.SetReadDeadline(time.Now().Add(reporterReadWait))
 	conn.SetPingHandler(func(appData string) error {
 		_ = conn.SetReadDeadline(time.Now().Add(reporterReadWait))
@@ -402,53 +475,63 @@ func (w *WebSocketReporter) connect() error {
 		return conn.SetReadDeadline(time.Now().Add(reporterReadWait))
 	})
 
-	// 设置关闭处理器来检测连接状态
-	w.conn.SetCloseHandler(func(code int, text string) error {
-		w.connMutex.Lock()
-		w.connected = false
-		w.connMutex.Unlock()
+	// 设置关闭处理器来检测连接状态（仅对当前代次的连接生效）
+	conn.SetCloseHandler(func(code int, text string) error {
+		w.markDisconnected(gen)
 		return nil
 	})
 
 	fmt.Printf("✅ WebSocket连接建立成功 (%s, http=%d, tls=%d, socks=%d)\n", sanitizeWebSocketURL(usedURL), cfg.Http, cfg.Tls, cfg.Socks)
+
+	w.flushPendingResponsesLocked()
 	return nil
+}
+
+// markDisconnected clears the connected flag only if gen still identifies the
+// current connection. A reader or close handler left over from an earlier
+// connection must not tear down the one that replaced it.
+func (w *WebSocketReporter) markDisconnected(gen uint64) {
+	w.connMutex.Lock()
+	if w.connGen == gen {
+		w.connected = false
+	}
+	w.connMutex.Unlock()
 }
 
 // buildWebSocketCandidates returns the handshake URLs for header-based
 // authentication: the node secret is NOT part of the URL.
-func buildWebSocketCandidates(addr string, version string, http int, tls int, socks int, preferredScheme string) []string {
+func buildWebSocketCandidates(addr string, version string, http int, tls int, socks int, scheme *service.PanelScheme) []string {
 	query := "/system-info?type=1&version=" + url.QueryEscape(version) +
 		"&http=" + strconv.Itoa(http) + "&tls=" + strconv.Itoa(tls) + "&socks=" + strconv.Itoa(socks)
-	return buildWebSocketCandidateURLs(addr, query, preferredScheme)
+	return buildWebSocketCandidateURLs(addr, query, scheme)
 }
 
 // buildLegacyWebSocketCandidates reproduces the pre-header URL format (secret
 // in the query string) for panels that do not understand X-Node-Secret yet.
-func buildLegacyWebSocketCandidates(addr string, secret string, version string, http int, tls int, socks int, preferredScheme string) []string {
+func buildLegacyWebSocketCandidates(addr string, secret string, version string, http int, tls int, socks int, scheme *service.PanelScheme) []string {
 	query := "/system-info?type=1&secret=" + url.QueryEscape(secret) + "&version=" + url.QueryEscape(version) +
 		"&http=" + strconv.Itoa(http) + "&tls=" + strconv.Itoa(tls) + "&socks=" + strconv.Itoa(socks)
-	return buildWebSocketCandidateURLs(addr, query, preferredScheme)
+	return buildWebSocketCandidateURLs(addr, query, scheme)
 }
 
-func buildWebSocketCandidateURLs(addr string, query string, preferredScheme string) []string {
+// buildWebSocketCandidateURLs returns one URL per scheme family the resolver
+// allows: exactly one for an explicit or pinned scheme, wss then ws for a
+// still-undecided address.
+func buildWebSocketCandidateURLs(addr string, query string, scheme *service.PanelScheme) []string {
 	normalizedAddr, explicitScheme := normalizeReporterAddress(addr)
 	if normalizedAddr == "" {
 		normalizedAddr = strings.TrimSpace(addr)
 	}
-
-	schemes := []string{"wss", "ws"}
-	if mappedScheme := mapToWebSocketScheme(explicitScheme); mappedScheme != "" {
-		if mappedScheme == "ws" {
-			schemes = []string{"ws", "wss"}
-		}
-	} else if preferredScheme == "ws" {
-		schemes = []string{"ws", "wss"}
+	if scheme == nil {
+		scheme = service.GlobalPanelScheme()
 	}
 
-	return []string{
-		schemes[0] + "://" + normalizedAddr + query,
-		schemes[1] + "://" + normalizedAddr + query,
+	families := scheme.Candidates(explicitScheme)
+	candidates := make([]string, 0, len(families))
+	for _, family := range families {
+		candidates = append(candidates, mapToWebSocketScheme(family)+"://"+normalizedAddr+query)
 	}
+	return candidates
 }
 
 func normalizeReporterAddress(addr string) (string, string) {
@@ -689,16 +772,16 @@ func (w *WebSocketReporter) collectSystemInfo() SystemInfo {
 	}
 }
 
-// encryptPayload 加密 JSON 数据，返回加密后的消息字节（若加密失败则回退到原始数据）
-func (w *WebSocketReporter) encryptPayload(jsonData []byte) []byte {
+// encryptPayload 加密 JSON 数据并返回加密信封。加密失败时返回错误，
+// 调用方必须丢弃该消息，绝不能退回明文发送。
+func (w *WebSocketReporter) encryptPayload(jsonData []byte) ([]byte, error) {
 	if w.aesCrypto == nil {
-		return jsonData
+		return jsonData, nil
 	}
 
 	encryptedData, err := w.aesCrypto.Encrypt(jsonData)
 	if err != nil {
-		fmt.Printf("⚠️ 加密失败，发送原始数据: %v\n", err)
-		return jsonData
+		return nil, fmt.Errorf("加密失败: %w", err)
 	}
 
 	encryptedMessage := map[string]interface{}{
@@ -708,10 +791,9 @@ func (w *WebSocketReporter) encryptPayload(jsonData []byte) []byte {
 	}
 	messageData, err := json.Marshal(encryptedMessage)
 	if err != nil {
-		fmt.Printf("⚠️ 序列化加密消息失败，发送原始数据: %v\n", err)
-		return jsonData
+		return nil, fmt.Errorf("序列化加密消息失败: %w", err)
 	}
-	return messageData
+	return messageData, nil
 }
 
 // metricEnvelope wraps SystemInfo with a type field for fast identification on the panel side.
@@ -736,7 +818,11 @@ func (w *WebSocketReporter) sendSystemInfo(sysInfo SystemInfo) error {
 		return fmt.Errorf("序列化系统信息失败: %v", err)
 	}
 
-	messageData := w.encryptPayload(jsonData)
+	messageData, err := w.encryptPayload(jsonData)
+	if err != nil {
+		// Never send metrics in the clear; the next tick retries.
+		return err
+	}
 
 	w.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 
@@ -753,6 +839,7 @@ func (w *WebSocketReporter) receiveMessages() {
 	// 获取连接引用一次即可，连接生命周期由 handleConnection 管理
 	w.connMutex.Lock()
 	conn := w.conn
+	gen := w.connGen
 	w.connMutex.Unlock()
 	if conn == nil {
 		return
@@ -768,9 +855,9 @@ func (w *WebSocketReporter) receiveMessages() {
 				if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway, websocket.CloseAbnormalClosure) {
 					fmt.Printf("❌ WebSocket读取消息错误: %v\n", err)
 				}
-				w.connMutex.Lock()
-				w.connected = false
-				w.connMutex.Unlock()
+				// Only the reader of the current connection may flip the flag;
+				// a stale reader must not tear down a newer connection.
+				w.markDisconnected(gen)
 				return
 			}
 
@@ -780,98 +867,82 @@ func (w *WebSocketReporter) receiveMessages() {
 	}
 }
 
+// encryptedEnvelope is the outer wrapper of every panel command when the node
+// has a secret.
+type encryptedEnvelope struct {
+	Encrypted bool   `json:"encrypted"`
+	Data      string `json:"data"`
+	Timestamp int64  `json:"timestamp"`
+}
+
 // handleReceivedMessage 处理接收到的消息
+//
+// With a configured secret (aesCrypto != nil) the panel always encrypts, so
+// any text frame that is not a valid encrypted envelope is rejected: it is
+// either an injection attempt or a misconfigured panel, and in both cases it
+// must not be dispatched as a command. Plaintext commands are accepted only in
+// the legacy no-secret mode.
 func (w *WebSocketReporter) handleReceivedMessage(messageType int, message []byte) {
 	switch messageType {
 	case websocket.TextMessage:
-		// 先检查是否是加密消息
-		var encryptedWrapper struct {
-			Encrypted bool   `json:"encrypted"`
-			Data      string `json:"data"`
-			Timestamp int64  `json:"timestamp"`
-		}
+		var envelope encryptedEnvelope
+		envelopeErr := json.Unmarshal(message, &envelope)
 
-		// 尝试解析为加密消息格式
-		if err := json.Unmarshal(message, &encryptedWrapper); err == nil && encryptedWrapper.Encrypted {
-			if w.aesCrypto != nil {
-				// 解密数据
-				decryptedData, err := w.aesCrypto.Decrypt(encryptedWrapper.Data)
-				if err != nil {
-					fmt.Printf("❌ 解密失败: %v\n", err)
-					w.sendErrorResponse("DecryptError", fmt.Sprintf("解密失败: %v", err))
-					return
-				}
-				message = decryptedData
-			} else {
-				fmt.Printf("❌ 收到加密消息但没有加密器\n")
-				w.sendErrorResponse("NoDecryptor", "没有可用的解密器")
+		if w.aesCrypto != nil {
+			if envelopeErr != nil || !envelope.Encrypted || strings.TrimSpace(envelope.Data) == "" {
+				w.rejectPlaintextCommand(message)
 				return
 			}
+			decryptedData, err := w.aesCrypto.Decrypt(envelope.Data)
+			if err != nil {
+				fmt.Printf("❌ 解密失败: %v\n", err)
+				w.sendErrorResponse("DecryptError", fmt.Sprintf("解密失败: %v", err))
+				return
+			}
+			message = decryptedData
+		} else if envelopeErr == nil && envelope.Encrypted {
+			fmt.Printf("❌ 收到加密消息但没有加密器\n")
+			w.sendErrorResponse("NoDecryptor", "没有可用的解密器")
+			return
 		}
+
 		// 命令级重放保护：时间戳与 requestId 都在加密负载内，无法被中间人改写
 		if w.rejectReplayedCommand(message) {
 			return
 		}
-		// 先尝试解析是否是压缩消息
-		var compressedMsg struct {
-			Type       string          `json:"type"`
-			Compressed bool            `json:"compressed"`
-			Data       json.RawMessage `json:"data"`
-			RequestId  string          `json:"requestId,omitempty"`
+
+		var cmdMsg CommandMessage
+		if err := json.Unmarshal(message, &cmdMsg); err != nil {
+			fmt.Printf("❌ 解析命令消息失败: %v\n", err)
+			w.sendErrorResponse("ParseError", fmt.Sprintf("解析命令失败: %v", err))
+			return
 		}
-
-		if err := json.Unmarshal(message, &compressedMsg); err == nil && compressedMsg.Compressed {
-			// 处理压缩消息
-			fmt.Printf("📥 收到压缩消息，正在解压...\n")
-
-			// 解压数据
-			gzipReader, err := gzip.NewReader(bytes.NewReader(compressedMsg.Data))
-			if err != nil {
-				fmt.Printf("❌ 创建解压读取器失败: %v\n", err)
-				w.sendErrorResponse("DecompressError", fmt.Sprintf("解压失败: %v", err))
-				return
-			}
-			defer gzipReader.Close()
-
-			var decompressedData bytes.Buffer
-			if _, err := decompressedData.ReadFrom(gzipReader); err != nil {
-				fmt.Printf("❌ 解压数据失败: %v\n", err)
-				w.sendErrorResponse("DecompressError", fmt.Sprintf("解压失败: %v", err))
-				return
-			}
-
-			// 使用解压后的数据继续处理
-			message = decompressedData.Bytes()
-
-			// 构建解压后的命令消息
-			var cmdMsg CommandMessage
-			cmdMsg.Type = compressedMsg.Type
-			cmdMsg.RequestId = compressedMsg.RequestId
-			if err := json.Unmarshal(message, &cmdMsg.Data); err != nil {
-				fmt.Printf("❌ 解析解压后的命令数据失败: %v\n", err)
-				w.sendErrorResponse("ParseError", fmt.Sprintf("解析命令失败: %v", err))
-				return
-			}
-
-			if cmdMsg.Type != "call" {
-				w.dispatchCommand(cmdMsg)
-			}
-		} else {
-			// 处理普通消息
-			var cmdMsg CommandMessage
-			if err := json.Unmarshal(message, &cmdMsg); err != nil {
-				fmt.Printf("❌ 解析命令消息失败: %v\n", err)
-				w.sendErrorResponse("ParseError", fmt.Sprintf("解析命令失败: %v", err))
-				return
-			}
-			if cmdMsg.Type != "call" {
-				w.dispatchCommand(cmdMsg)
-			}
+		if cmdMsg.Type != "call" {
+			w.dispatchCommand(cmdMsg)
 		}
 
 	default:
 		fmt.Printf("📨 收到未知类型消息: %d\n", messageType)
 	}
+}
+
+// rejectPlaintextCommand answers an unencrypted frame received while a secret
+// is configured. The response carries the frame's type/requestId when they
+// can be parsed so a misconfigured panel fails fast instead of timing out.
+func (w *WebSocketReporter) rejectPlaintextCommand(message []byte) {
+	var head struct {
+		Type      string `json:"type"`
+		RequestId string `json:"requestId"`
+	}
+	_ = json.Unmarshal(message, &head)
+	fmt.Printf("🛑 已拒绝未加密的面板消息 (type=%q requestId=%q, %d bytes)：节点已配置密钥，所有命令必须加密\n",
+		head.Type, head.RequestId, len(message))
+	w.sendResponse(CommandResponse{
+		Type:      commandResponseType(head.Type),
+		Success:   false,
+		Message:   "节点已配置密钥，拒绝执行未加密的命令",
+		RequestId: head.RequestId,
+	})
 }
 
 // dispatchCommand keeps all runtime mutations ordered while allowing bounded
@@ -947,7 +1018,7 @@ func isMutationCommand(commandType string) bool {
 		"addchains", "updatechains", "deletechains",
 		"addlimiters", "updatelimiters", "deletelimiters",
 		"addclimiters", "updateclimiters", "deleteclimiters",
-		"setprotocol", "upgradeagent", "rollbackagent", "reload":
+		"setprotocol", "upgradeagent", "rollbackagent":
 		return true
 	default:
 		return false
@@ -1039,11 +1110,16 @@ func (w *WebSocketReporter) routeCommand(cmd CommandMessage) {
 		response.Data = tcpPingResult
 		// needSaveConfig = false (默认值)
 
-	// UDP Ping 诊断命令（只读，不需要保存配置）
+	// UDP Ping 诊断命令（只读，不需要保存配置），与 TCP 探测共用并发槽位
 	case "UdpPing":
+		response.Type = "UdpPingResponse"
+		if !w.tryAcquireTCPPingSlot() {
+			err = fmt.Errorf("探测任务过多，请稍后重试")
+			break
+		}
+		defer w.releaseTCPPingSlot()
 		var udpPingResult TcpPingResponse
 		udpPingResult, err = w.handleUdpPing(cmd.Data)
-		response.Type = "UdpPingResponse"
 		response.Data = udpPingResult
 
 	// Service monitor check (read-only)
@@ -1387,8 +1463,14 @@ func (w *WebSocketReporter) handleSetProtocol(data interface{}) error {
 		return fmt.Errorf("解析协议设置失败: %v", err)
 	}
 
-	// 读取当前值作为默认
-	httpVal, tlsVal, socksVal := 0, 0, 0
+	// 读取当前值作为默认：未提供的开关保持原状，而不是被静默关闭。
+	// config.json 是权威来源（连接时也从它读取），其次是启动时的值。
+	httpVal, tlsVal, socksVal := w.http, w.tls, w.socks
+	if current, err := localconfig.Read(localconfig.DefaultPath); err == nil {
+		httpVal = localConfigSwitch(current, "http", httpVal)
+		tlsVal = localConfigSwitch(current, "tls", tlsVal)
+		socksVal = localConfigSwitch(current, "socks", socksVal)
+	}
 
 	if req.HTTP != nil {
 		if *req.HTTP != 0 && *req.HTTP != 1 {
@@ -1409,14 +1491,36 @@ func (w *WebSocketReporter) handleSetProtocol(data interface{}) error {
 		socksVal = *req.SOCKS
 	}
 
-	// 设置至 service，全量传递（未提供的值沿用0）
+	// 设置至 service，全量传递（未提供的值沿用当前值）
 	service.SetProtocolBlock(httpVal, tlsVal, socksVal)
 
 	// 同步写入本地 config.json
 	if err := updateLocalConfigJSON(httpVal, tlsVal, socksVal); err != nil {
 		return fmt.Errorf("写入config.json失败: %v", err)
 	}
+	w.http, w.tls, w.socks = httpVal, tlsVal, socksVal
 	return nil
+}
+
+// localConfigSwitch reads a 0/1 protocol switch from a decoded config.json,
+// falling back to def when the key is absent or malformed.
+func localConfigSwitch(values map[string]any, key string, def int) int {
+	raw, ok := values[key]
+	if !ok {
+		return def
+	}
+	switch v := raw.(type) {
+	case float64:
+		if v == 0 || v == 1 {
+			return int(v)
+		}
+	case bool:
+		if v {
+			return 1
+		}
+		return 0
+	}
+	return def
 }
 
 // sendUpgradeProgress 通过 WS 发送升级进度消息
@@ -1450,6 +1554,42 @@ func parseUpgradeChecksum(body []byte) (string, error) {
 	return digest, nil
 }
 
+// agentBinaryPath returns the file the upgrade replaces: the configured path,
+// else the running executable (symlinks resolved), else the installer default.
+func (w *WebSocketReporter) agentBinaryPath() string {
+	if w != nil && w.upgradeBinaryPath != "" {
+		return w.upgradeBinaryPath
+	}
+	exe, err := os.Executable()
+	if err == nil {
+		if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+			exe = resolved
+		}
+		if info, err := os.Stat(exe); err == nil && info.Mode().IsRegular() {
+			return exe
+		}
+	}
+	return defaultAgentBinaryPath
+}
+
+// validateUpgradeURL accepts only absolute http(s) URLs. file://, data: and
+// friends would let a command read local files into the install path.
+func validateUpgradeURL(rawURL string) (string, error) {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return "", fmt.Errorf("下载地址不能为空")
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return "", fmt.Errorf("下载地址无效: %w", err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if (scheme != "http" && scheme != "https") || u.Host == "" {
+		return "", fmt.Errorf("下载地址必须为 http:// 或 https://，拒绝 %q", rawURL)
+	}
+	return u.String(), nil
+}
+
 func (w *WebSocketReporter) handleUpgradeAgent(data interface{}) error {
 	jsonData, err := json.Marshal(data)
 	if err != nil {
@@ -1458,49 +1598,36 @@ func (w *WebSocketReporter) handleUpgradeAgent(data interface{}) error {
 
 	var req struct {
 		DownloadURL string `json:"downloadUrl"`
-		ChecksumURL string `json:"checksumUrl"`
-		// Checksums carries SHA256 records per GOARCH that the panel obtained
+		// Checksums carries one SHA256 record per GOARCH that the panel obtained
 		// out of band (its own artifact directory or a direct github.com
-		// fetch). When present it takes precedence over checksumUrl, which may
-		// be served by the same mirror as the binary and could be forged along
-		// with it.
+		// fetch). It is mandatory: a checksum served by the same mirror as the
+		// binary (checksumUrl) could be forged along with it, so that path no
+		// longer exists.
 		Checksums map[string]string `json:"checksums"`
-		Checksum  string            `json:"checksum"`
 	}
 	if err := json.Unmarshal(jsonData, &req); err != nil {
 		return fmt.Errorf("解析升级参数失败: %v", err)
 	}
-	if strings.TrimSpace(req.DownloadURL) == "" {
-		return fmt.Errorf("下载地址不能为空")
+	if len(req.Checksums) == 0 {
+		return fmt.Errorf("升级命令缺少 checksums（按架构的 SHA256），已拒绝升级")
+	}
+	inlineChecksum := strings.TrimSpace(req.Checksums[runtime.GOARCH])
+	if inlineChecksum == "" {
+		return fmt.Errorf("checksums 中没有当前架构 %s 的 SHA256，已拒绝升级", runtime.GOARCH)
+	}
+	expectedHash, err := parseUpgradeChecksum([]byte(inlineChecksum))
+	if err != nil {
+		return fmt.Errorf("面板提供的校验值无效: %w", err)
 	}
 
-	inlineChecksum := strings.TrimSpace(req.Checksum)
-	if v, ok := req.Checksums[runtime.GOARCH]; ok && strings.TrimSpace(v) != "" {
-		inlineChecksum = strings.TrimSpace(v)
+	// 替换架构占位符并校验 URL 协议
+	downloadURL, err := validateUpgradeURL(strings.ReplaceAll(req.DownloadURL, "{ARCH}", runtime.GOARCH))
+	if err != nil {
+		return err
 	}
-	expectedHash := ""
-	if inlineChecksum != "" {
-		parsed, err := parseUpgradeChecksum([]byte(inlineChecksum))
-		if err != nil {
-			return fmt.Errorf("面板提供的校验值无效: %w", err)
-		}
-		expectedHash = parsed
-	} else if strings.TrimSpace(req.ChecksumURL) == "" {
-		return fmt.Errorf("校验文件地址不能为空")
-	}
-
-	// 替换架构占位符
-	downloadURL := strings.ReplaceAll(req.DownloadURL, "{ARCH}", runtime.GOARCH)
-	checksumURL := strings.ReplaceAll(req.ChecksumURL, "{ARCH}", runtime.GOARCH)
-
-	w.sendUpgradeProgress("downloading", 0, "开始下载升级包...")
-	fmt.Printf("📦 开始下载升级包: %s\n", downloadURL)
 
 	// 下载新版本二进制
-	binaryPath := w.upgradeBinaryPath
-	if binaryPath == "" {
-		binaryPath = "/etc/flux_agent/flux_agent"
-	}
+	binaryPath := w.agentBinaryPath()
 	tmpPath := binaryPath + ".new"
 
 	// Fail before downloading anything when this process cannot complete the
@@ -1510,10 +1637,13 @@ func (w *WebSocketReporter) handleUpgradeAgent(data interface{}) error {
 	if err := preflightAgentUpgrade(binaryPath); err != nil {
 		return err
 	}
-	startRestart, err := w.agentRestartLauncher(true)
+	startRestart, err := w.agentRestartLauncher()
 	if err != nil {
 		return err
 	}
+
+	w.sendUpgradeProgress("downloading", 0, "开始下载升级包...")
+	fmt.Printf("📦 开始下载升级包: %s\n", downloadURL)
 
 	// UpgradeAgent runs on the serial mutation worker while holding the config
 	// mutation lock: a download that hangs (half-open proxy, black-holed route)
@@ -1594,28 +1724,6 @@ func (w *WebSocketReporter) handleUpgradeAgent(data interface{}) error {
 
 	// Every checksum failure must abort before installation.
 	w.sendUpgradeProgress("verifying", 0, "校验文件完整性...")
-	if expectedHash == "" {
-		checksumResp, err := upgradeChecksumClient.Get(checksumURL)
-		if err != nil {
-			return fmt.Errorf("下载校验文件失败: %w", err)
-		}
-		defer checksumResp.Body.Close()
-		if checksumResp.StatusCode != http.StatusOK {
-			return fmt.Errorf("下载校验文件失败, HTTP状态码: %d", checksumResp.StatusCode)
-		}
-		const maxChecksumBytes = 4096
-		checksumBody, err := io.ReadAll(io.LimitReader(checksumResp.Body, maxChecksumBytes+1))
-		if err != nil {
-			return fmt.Errorf("读取校验文件失败: %w", err)
-		}
-		if len(checksumBody) > maxChecksumBytes {
-			return fmt.Errorf("校验文件过大: 最大 %d bytes", maxChecksumBytes)
-		}
-		expectedHash, err = parseUpgradeChecksum(checksumBody)
-		if err != nil {
-			return err
-		}
-	}
 	actualHash := hex.EncodeToString(hasher.Sum(nil))
 	if !strings.EqualFold(expectedHash, actualHash) {
 		return fmt.Errorf("校验失败: 期望 %s, 实际 %s", expectedHash, actualHash)
@@ -1642,11 +1750,8 @@ func (w *WebSocketReporter) handleUpgradeAgent(data interface{}) error {
 }
 
 func (w *WebSocketReporter) handleRollbackAgent(data interface{}) error {
-	binaryPath := w.upgradeBinaryPath
-	if binaryPath == "" {
-		binaryPath = "/etc/flux_agent/flux_agent"
-	}
-	startRestart, err := w.agentRestartLauncher(false)
+	binaryPath := w.agentBinaryPath()
+	startRestart, err := w.agentRestartLauncher()
 	if err != nil {
 		return err
 	}
@@ -1666,93 +1771,55 @@ func (w *WebSocketReporter) handleRollbackAgent(data interface{}) error {
 }
 
 func buildAgentRestartScript(tmpPath, binaryPath string) string {
-	return buildManagedAgentRestartScript(agentServiceManager{kind: "systemd", control: "systemctl"}, tmpPath, binaryPath, true)
+	return buildManagedAgentRestartScript(agentServiceManager{kind: "systemd", control: "systemctl"}, tmpPath, binaryPath)
 }
 
-// updateLocalConfigJSON 将 http/tls/socks 写入工作目录下的 config.json
+// updateLocalConfigJSON 将 http/tls/socks 写入工作目录下的 config.json。
+// 只更新这三个键，其余键（addr/secret/scheme 及未知键）原样保留；写入为原子操作。
 func updateLocalConfigJSON(httpVal int, tlsVal int, socksVal int) error {
-	path := "config.json"
-
-	// 读取现有配置
-	type LocalConfig struct {
-		Addr   string `json:"addr"`
-		Secret string `json:"secret"`
-		Http   int    `json:"http"`
-		Tls    int    `json:"tls"`
-		Socks  int    `json:"socks"`
-	}
-
-	var cfg LocalConfig
-	if b, err := os.ReadFile(path); err == nil {
-		_ = json.Unmarshal(b, &cfg)
-	}
-
-	cfg.Http = httpVal
-	cfg.Tls = tlsVal
-	cfg.Socks = socksVal
-
-	// 写回
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(path, data, 0644)
+	return localconfig.Update(localconfig.DefaultPath, map[string]any{
+		"http":  httpVal,
+		"tls":   tlsVal,
+		"socks": socksVal,
+	})
 }
 
-// handleCall 处理服务端的call回调消息
-func (w *WebSocketReporter) handleCall(data interface{}) error {
-	// 解析call数据
-	jsonData, err := json.Marshal(data)
-	if err != nil {
-		return fmt.Errorf("序列化call数据失败: %v", err)
-	}
-
-	// 可以根据call的具体内容进行不同的处理
-	var callData map[string]interface{}
-	if err := json.Unmarshal(jsonData, &callData); err != nil {
-		return fmt.Errorf("解析call数据失败: %v", err)
-	}
-
-	fmt.Printf("🔔 收到服务端call回调: %v\n", callData)
-
-	// 根据call的类型执行不同的操作
-	if callType, exists := callData["type"]; exists {
-		switch callType {
-		case "ping":
-			fmt.Printf("📡 收到ping，发送pong回应\n")
-			// 可以在这里发送pong响应
-		case "info_request":
-			fmt.Printf("📊 服务端请求额外信息\n")
-			// 可以在这里发送额外的系统信息
-		case "command":
-			fmt.Printf("⚡ 服务端发送执行命令\n")
-			// 可以在这里执行特定命令
-		default:
-			fmt.Printf("❓ 未知的call类型: %v\n", callType)
-		}
-	}
-
-	// 简单返回成功，表示call已被处理
-	return nil
-}
-
-// sendResponse 发送响应消息到服务端
+// sendResponse 发送响应消息到服务端。连接不可用时，响应会被缓存并在重连后补发，
+// 避免面板因超时而重复执行一个已经成功的变更命令。
 func (w *WebSocketReporter) sendResponse(response CommandResponse) {
 	w.connMutex.Lock()
 	defer w.connMutex.Unlock()
 
 	if w.conn == nil || !w.connected {
-		fmt.Printf("❌ 无法发送响应：连接未建立\n")
+		fmt.Printf("❌ 无法发送响应：连接未建立，已缓存待重连后补发 (type=%s requestId=%s)\n", response.Type, response.RequestId)
+		w.queuePendingResponseLocked(response)
 		return
 	}
 
+	if err := w.writeResponseLocked(response); err != nil {
+		fmt.Printf("❌ 发送响应失败: %v\n", err)
+		if !errors.Is(err, errResponseNotSerializable) {
+			w.connected = false
+			w.queuePendingResponseLocked(response)
+		}
+	}
+}
+
+var errResponseNotSerializable = errors.New("response not serializable")
+
+// writeResponseLocked encrypts and writes one response on the current
+// connection. Caller holds connMutex.
+func (w *WebSocketReporter) writeResponseLocked(response CommandResponse) error {
 	jsonData, err := json.Marshal(response)
 	if err != nil {
-		fmt.Printf("❌ 序列化响应失败: %v\n", err)
-		return
+		return fmt.Errorf("%w: %v", errResponseNotSerializable, err)
 	}
 
-	messageData := w.encryptPayload(jsonData)
+	messageData, err := w.encryptPayload(jsonData)
+	if err != nil {
+		// Never fall back to plaintext; the response is dropped.
+		return fmt.Errorf("%w: %v", errResponseNotSerializable, err)
+	}
 
 	// 检查消息大小，如果超过10MB则记录警告
 	if len(messageData) > 10*1024*1024 {
@@ -1766,9 +1833,44 @@ func (w *WebSocketReporter) sendResponse(response CommandResponse) {
 	}
 
 	w.conn.SetWriteDeadline(time.Now().Add(timeout))
-	if err := w.conn.WriteMessage(websocket.TextMessage, messageData); err != nil {
-		fmt.Printf("❌ 发送响应失败: %v\n", err)
-		w.connected = false
+	return w.conn.WriteMessage(websocket.TextMessage, messageData)
+}
+
+// queuePendingResponseLocked keeps an undelivered response for the next
+// connection. Progress notifications are transient and not kept. Caller holds
+// connMutex.
+func (w *WebSocketReporter) queuePendingResponseLocked(response CommandResponse) {
+	if response.Type == "UpgradeProgress" {
+		return
+	}
+	if len(w.pendingResponses) >= maxPendingResponses {
+		dropped := w.pendingResponses[0]
+		fmt.Printf("⚠️ 待补发响应缓存已满，丢弃最早的一条 (type=%s requestId=%s)\n", dropped.Type, dropped.RequestId)
+		w.pendingResponses = append(w.pendingResponses[:0], w.pendingResponses[1:]...)
+	}
+	w.pendingResponses = append(w.pendingResponses, response)
+}
+
+// flushPendingResponsesLocked re-sends responses buffered while the agent was
+// disconnected. Caller holds connMutex and w.connected is true.
+func (w *WebSocketReporter) flushPendingResponsesLocked() {
+	if len(w.pendingResponses) == 0 || w.conn == nil || !w.connected {
+		return
+	}
+	pending := w.pendingResponses
+	w.pendingResponses = nil
+	fmt.Printf("📤 重连成功，补发 %d 条离线期间的命令响应\n", len(pending))
+	for i, response := range pending {
+		if err := w.writeResponseLocked(response); err != nil {
+			fmt.Printf("❌ 补发响应失败: %v\n", err)
+			if errors.Is(err, errResponseNotSerializable) {
+				continue
+			}
+			// Keep this and the remaining ones for the next connection.
+			w.connected = false
+			w.pendingResponses = append(w.pendingResponses, pending[i:]...)
+			return
+		}
 	}
 }
 
@@ -1911,12 +2013,17 @@ func getConnectionInfo() ConnectionInfo {
 
 // StartWebSocketReporterWithConfig 使用配置字段启动WebSocket报告器
 func StartWebSocketReporterWithConfig(addr string, secret string, http int, tls int, socks int, version string) *WebSocketReporter {
+	// The TLS/plain decision is shared with the HTTP traffic reporter.
+	scheme := service.GlobalPanelScheme()
 
 	// 构建初始 WebSocket URL
-	candidates := buildWebSocketCandidates(addr, version, http, tls, socks, "")
+	candidates := buildWebSocketCandidates(addr, version, http, tls, socks, scheme)
 	fullURL := candidates[0]
 
 	fmt.Printf("🔗 WebSocket连接URL: %s\n", sanitizeWebSocketURL(fullURL))
+	if _, explicit := normalizeReporterAddress(addr); service.NormalizeHTTPScheme(explicit) == "http" {
+		fmt.Println(service.PlainSchemeWarning)
+	}
 
 	reporter := NewWebSocketReporter(fullURL, secret)
 	// 保存 addr, secret, version 和协议能力供重连时使用
@@ -1926,6 +2033,7 @@ func StartWebSocketReporterWithConfig(addr string, secret string, http int, tls 
 	reporter.http = http
 	reporter.tls = tls
 	reporter.socks = socks
+	reporter.scheme = scheme
 	reporter.Start()
 	return reporter
 }
@@ -1984,13 +2092,8 @@ func (w *WebSocketReporter) handleTcpPing(data interface{}) (TcpPingResponse, er
 		}, nil
 	}
 
-	// 设置默认值
-	if req.Count <= 0 {
-		req.Count = 4
-	}
-	if req.Timeout <= 0 {
-		req.Timeout = 5000 // 默认5秒超时
-	}
+	// 设置默认值并限制上限，避免面板侧参数让节点长时间占用探测槽位
+	req.Count, req.Timeout = clampProbeParams(req.Count, req.Timeout)
 
 	// 执行TCP ping操作
 	avgTime, packetLoss, err := tcpPingHost(req.IP, req.Port, req.Count, req.Timeout)
@@ -2044,12 +2147,7 @@ func (w *WebSocketReporter) handleUdpPing(data interface{}) (TcpPingResponse, er
 		}, nil
 	}
 
-	if req.Count <= 0 {
-		req.Count = 4
-	}
-	if req.Timeout <= 0 {
-		req.Timeout = 5000
-	}
+	req.Count, req.Timeout = clampProbeParams(req.Count, req.Timeout)
 
 	avgTime, packetLoss, err := udpPingHost(req.IP, req.Port, req.Count, req.Timeout)
 
@@ -2102,6 +2200,9 @@ func (w *WebSocketReporter) handleServiceMonitorCheck(data interface{}) (Service
 	timeoutSec := req.TimeoutSec
 	if timeoutSec <= 0 {
 		timeoutSec = 5
+	}
+	if timeoutSec > int(maxProbeTimeout/time.Second) {
+		timeoutSec = int(maxProbeTimeout / time.Second)
 	}
 	timeout := time.Duration(timeoutSec) * time.Second
 
@@ -2349,6 +2450,51 @@ func tcpPingHost(ip string, port int, count int, timeoutMs int) (float64, float6
 	return avgTime, packetLoss, nil
 }
 
+// clampProbeParams applies defaults and upper bounds to a diagnostic probe's
+// repeat count and per-attempt timeout (milliseconds).
+func clampProbeParams(count int, timeoutMs int) (int, int) {
+	if count <= 0 {
+		count = 4
+	}
+	if count > maxProbeCount {
+		count = maxProbeCount
+	}
+	if timeoutMs <= 0 {
+		timeoutMs = 5000
+	}
+	if timeoutMs > int(maxProbeTimeout/time.Millisecond) {
+		timeoutMs = int(maxProbeTimeout / time.Millisecond)
+	}
+	return count, timeoutMs
+}
+
+// udpProbeOnce sends one small datagram and waits for any reply. UDP has no
+// handshake, so "connected" means nothing: success is a datagram coming back
+// within the timeout. An ICMP port-unreachable surfaces as a read error
+// (ECONNREFUSED on Linux) and is a definitive failure; a timeout is loss.
+func udpProbeOnce(addr *net.UDPAddr, timeout time.Duration) (time.Duration, error) {
+	start := time.Now()
+	conn, err := net.DialUDP("udp", nil, addr)
+	if err != nil {
+		return time.Since(start), err
+	}
+	defer conn.Close()
+
+	_ = conn.SetDeadline(time.Now().Add(timeout))
+	if _, err := conn.Write([]byte("FLVX-UDP-PING")); err != nil {
+		return time.Since(start), err
+	}
+	buf := make([]byte, 1500)
+	if _, _, err := conn.ReadFromUDP(buf); err != nil {
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			return time.Since(start), fmt.Errorf("超时未收到响应（丢包）")
+		}
+		return time.Since(start), fmt.Errorf("目标不可达: %w", err)
+	}
+	return time.Since(start), nil
+}
+
 func udpPingHost(ip string, port int, count int, timeoutMs int) (float64, float64, error) {
 	var totalTime float64
 	var successCount int
@@ -2386,18 +2532,14 @@ func udpPingHost(ip string, port int, count int, timeoutMs int) (float64, float6
 		return 0, 100.0, fmt.Errorf("解析UDP地址失败: %v", err)
 	}
 
+	var lastErr error
 	for i := 0; i < count; i++ {
-		start := time.Now()
-
-		conn, err := net.DialTimeout("udp", addr.String(), timeout)
-
-		elapsed := time.Since(start)
-
+		elapsed, err := udpProbeOnce(addr, timeout)
 		if err != nil {
-			fmt.Printf("  第%d次UDP连接失败: %v (%.2fms)\n", i+1, err, elapsed.Seconds()*1000)
+			lastErr = err
+			fmt.Printf("  第%d次UDP探测失败: %v (%.2fms)\n", i+1, err, elapsed.Seconds()*1000)
 		} else {
-			fmt.Printf("  第%d次UDP连接成功: %.2fms\n", i+1, elapsed.Seconds()*1000)
-			conn.Close()
+			fmt.Printf("  第%d次UDP探测收到响应: %.2fms\n", i+1, elapsed.Seconds()*1000)
 			totalTime += elapsed.Seconds() * 1000
 			successCount++
 		}
@@ -2408,13 +2550,13 @@ func udpPingHost(ip string, port int, count int, timeoutMs int) (float64, float6
 	}
 
 	if successCount == 0 {
-		return 0, 100.0, fmt.Errorf("所有UDP连接尝试都失败")
+		return 0, 100.0, fmt.Errorf("所有UDP探测均未收到响应: %v", lastErr)
 	}
 
 	avgTime := totalTime / float64(successCount)
 	packetLoss := float64(count-successCount) / float64(count) * 100
 
-	fmt.Printf("✅ UDP ping完成: 平均连接时间 %.2fms，失败率 %.1f%%\n", avgTime, packetLoss)
+	fmt.Printf("✅ UDP ping完成: 平均往返时间 %.2fms，丢包率 %.1f%%\n", avgTime, packetLoss)
 
 	return avgTime, packetLoss, nil
 }

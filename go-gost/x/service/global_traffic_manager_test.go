@@ -54,28 +54,40 @@ func TestGlobalTrafficManagerRetainServicesDropsStaleEntries(t *testing.T) {
 	}
 }
 
-func TestGlobalTrafficManagerAddTrafficIgnoresUnregisteredService(t *testing.T) {
-	m := &GlobalTrafficManager{serviceTraffic: make(map[string]*ServiceTraffic)}
+// The last interval of a service that was just deleted or replaced arrives
+// after it left the registry; it must still be uploaded once.
+func TestGlobalTrafficManagerAddTrafficKeepsBytesOfUnregisteredService(t *testing.T) {
+	orig := sendBatchTrafficReportFn
+	defer func() { sendBatchTrafficReportFn = orig }()
+
+	m := &GlobalTrafficManager{serviceTraffic: make(map[string]*ServiceTraffic), ctx: context.Background()}
 
 	m.AddTraffic("deleted-service", 10, 20)
 
+	up, down := m.GetServiceTraffic("deleted-service")
+	if up != 10 || down != 20 {
+		t.Fatalf("bytes of an unregistered service must be kept, got up=%d down=%d", up, down)
+	}
+
+	var sent []TrafficReportItem
+	sendBatchTrafficReportFn = func(_ context.Context, _ string, items []TrafficReportItem) (bool, error) {
+		sent = append(sent, items...)
+		return true, nil
+	}
+	m.collectAndReport()
+	if len(sent) != 1 || sent[0].N != "deleted-service" || sent[0].U != 10 || sent[0].D != 20 {
+		t.Fatalf("final interval must be uploaded once, got %+v", sent)
+	}
 	if _, ok := m.serviceTraffic["deleted-service"]; ok {
-		t.Fatalf("expected unregistered service traffic to be ignored")
+		t.Fatal("drained entry of an unregistered service must be dropped")
 	}
 }
 
 func TestGlobalTrafficManagerCollectAndReportDropsStaleEntriesAfterReporting(t *testing.T) {
+	isolatePanelScheme(t)
+	setReportTarget(t, "http://panel.example.com", "")
 	origReportDo := reportDo
-	origReportURL := httpReportURL
-	origAESCrypto := httpAESCrypto
-	defer func() {
-		reportDo = origReportDo
-		httpReportURL = origReportURL
-		httpAESCrypto = origAESCrypto
-	}()
-
-	httpReportURL = "http://panel.example.com/flow/upload?secret=abc"
-	httpAESCrypto = nil
+	defer func() { reportDo = origReportDo }()
 
 	var requestBody string
 	var batchHeader string
@@ -190,6 +202,69 @@ func TestCollectAndReportRetriesSameBatchUntilAcknowledged(t *testing.T) {
 	}
 }
 
+// A batch the panel explicitly rejects is retried a bounded number of times
+// and then dropped so it cannot block all later uploads.
+func TestCollectAndReportDropsBatchAfterRepeatedPanelRejection(t *testing.T) {
+	orig := sendBatchTrafficReportFn
+	defer func() { sendBatchTrafficReportFn = orig }()
+
+	m := &GlobalTrafficManager{serviceTraffic: map[string]*ServiceTraffic{}, ctx: context.Background()}
+	m.serviceTraffic["svc-a"] = &ServiceTraffic{ServiceName: "svc-a", UpBytes: 1}
+
+	attempts := 0
+	sendBatchTrafficReportFn = func(_ context.Context, _ string, _ []TrafficReportItem) (bool, error) {
+		attempts++
+		if attempts%2 == 0 {
+			return false, &panelRejectedError{url: "u", body: "bad batch"}
+		}
+		return false, nil // 2xx without "ok"
+	}
+	for i := 0; i < maxRejectedBatchAttempts-1; i++ {
+		m.collectAndReport()
+		if m.pending == nil {
+			t.Fatalf("batch dropped too early after %d rejections", i+1)
+		}
+	}
+	m.collectAndReport()
+	if m.pending != nil {
+		t.Fatalf("batch must be dropped after %d rejections", maxRejectedBatchAttempts)
+	}
+	if attempts != maxRejectedBatchAttempts {
+		t.Fatalf("expected exactly %d attempts, got %d", maxRejectedBatchAttempts, attempts)
+	}
+
+	// New traffic is uploaded normally afterwards.
+	m.serviceTraffic["svc-a"] = &ServiceTraffic{ServiceName: "svc-a", UpBytes: 2}
+	sendBatchTrafficReportFn = func(_ context.Context, _ string, items []TrafficReportItem) (bool, error) {
+		if len(items) != 1 || items[0].U != 2 {
+			t.Fatalf("unexpected follow-up batch %+v", items)
+		}
+		return true, nil
+	}
+	m.collectAndReport()
+	if m.pending != nil {
+		t.Fatal("follow-up batch must be acknowledged")
+	}
+}
+
+// Transport failures never cause a batch to be dropped.
+func TestCollectAndReportKeepsRetryingOnTransportErrors(t *testing.T) {
+	orig := sendBatchTrafficReportFn
+	defer func() { sendBatchTrafficReportFn = orig }()
+
+	m := &GlobalTrafficManager{serviceTraffic: map[string]*ServiceTraffic{}, ctx: context.Background()}
+	m.serviceTraffic["svc-a"] = &ServiceTraffic{ServiceName: "svc-a", UpBytes: 1}
+	sendBatchTrafficReportFn = func(_ context.Context, _ string, _ []TrafficReportItem) (bool, error) {
+		return false, errors.New("connection refused")
+	}
+	for i := 0; i < maxRejectedBatchAttempts*4; i++ {
+		m.collectAndReport()
+	}
+	if m.pending == nil {
+		t.Fatal("a batch failing on transport errors must never be dropped")
+	}
+}
+
 func TestCollectAndReportSkipsEmptyCounters(t *testing.T) {
 	orig := sendBatchTrafficReportFn
 	defer func() { sendBatchTrafficReportFn = orig }()
@@ -204,6 +279,30 @@ func TestCollectAndReportSkipsEmptyCounters(t *testing.T) {
 	if calls != 0 {
 		t.Fatalf("no upload expected for zero counters, got %d", calls)
 	}
+}
+
+// Stop flushes whatever is pending even though the manager context is gone.
+func TestStopFlushesPendingTraffic(t *testing.T) {
+	orig := sendBatchTrafficReportFn
+	defer func() { sendBatchTrafficReportFn = orig }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	m := &GlobalTrafficManager{serviceTraffic: map[string]*ServiceTraffic{}, ctx: ctx, cancel: cancel, reportTicker: time.NewTicker(time.Hour)}
+	m.serviceTraffic["svc-a"] = &ServiceTraffic{ServiceName: "svc-a", UpBytes: 3}
+
+	var sent []TrafficReportItem
+	sendBatchTrafficReportFn = func(ctx context.Context, _ string, items []TrafficReportItem) (bool, error) {
+		if ctx.Err() != nil {
+			t.Fatal("flush must use a live context")
+		}
+		sent = append(sent, items...)
+		return true, nil
+	}
+	m.Stop()
+	if len(sent) != 1 || sent[0].U != 3 {
+		t.Fatalf("Stop must upload the last interval, got %+v", sent)
+	}
+	m.Stop() // idempotent
 }
 
 func TestNewTrafficBatchIDShape(t *testing.T) {

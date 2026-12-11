@@ -31,12 +31,17 @@ func TestMutationCommandsAreSerialized(t *testing.T) {
 		"AddChains", "UpdateChains", "DeleteChains",
 		"AddLimiters", "UpdateLimiters", "DeleteLimiters",
 		"AddCLimiters", "UpdateCLimiters", "DeleteCLimiters",
-		"SetProtocol", "UpgradeAgent", "RollbackAgent", "reload",
+		"SetProtocol", "UpgradeAgent", "RollbackAgent",
 	}
 	for _, command := range mutations {
 		if !isMutationCommand(command) {
 			t.Fatalf("expected %s to use the serialized mutation queue", command)
 		}
+	}
+	// "reload" has no handler; listing it as a mutation would only make it
+	// hold the config lock before failing as an unknown command.
+	if isMutationCommand("reload") {
+		t.Fatal("reload is not a supported command and must not be classified as a mutation")
 	}
 }
 
