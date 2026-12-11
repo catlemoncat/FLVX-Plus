@@ -69,7 +69,20 @@ func (g *Guard) allow(key string, limit int, now time.Time) (bool, time.Duration
 	c, exists := g.entries[key]
 	if !exists {
 		if len(g.entries) >= maxEntries {
-			return false, Window
+			// Full: sweep expired entries now rather than waiting for the next
+			// window; if still full, evict one arbitrary entry. Refusing every new
+			// key instead would let a flood of distinct peers lock everyone out.
+			for k, old := range g.entries {
+				if !now.Before(old.until) {
+					delete(g.entries, k)
+				}
+			}
+			if len(g.entries) >= maxEntries {
+				for k := range g.entries {
+					delete(g.entries, k)
+					break
+				}
+			}
 		}
 		c = counter{until: now.Add(Window)}
 	} else if !now.Before(c.until) {

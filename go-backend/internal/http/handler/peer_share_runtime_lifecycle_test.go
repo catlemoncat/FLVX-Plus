@@ -23,6 +23,11 @@ func roleRuntimeFixture(t *testing.T, agent *cleanupAgent, role string) *repo.Pe
 	if err := agent.h.repo.CreatePeerShare(share); err != nil {
 		t.Fatal(err)
 	}
+	// The fixture targets 127.0.0.1; peers may only point shared nodes at
+	// internal addresses when the operator has opted in.
+	if err := agent.h.repo.UpsertConfig(allowLocalRemoteAddrConfigKey, "true", now); err != nil {
+		t.Fatal(err)
+	}
 	runtime := &repo.PeerShareRuntime{ShareID: share.ID, NodeID: 1, ReservationID: "role-reservation", ResourceKey: "role-resource", BindingID: "333", Role: role, ServiceName: "fed_svc_333", Protocol: "tls", Strategy: "round", Port: 31000, Applied: 1, Status: 1, CreatedTime: now, UpdatedTime: now}
 	if role == "middle" {
 		runtime.ChainName = "fed_chain_333"

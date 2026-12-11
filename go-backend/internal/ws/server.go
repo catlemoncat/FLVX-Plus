@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +19,25 @@ import (
 	"go-backend/internal/security"
 	"go-backend/internal/store/repo"
 )
+
+const (
+	// wsBrowserReadLimit caps frames from admin/monitor browsers, which only
+	// ever send keepalives. wsNodeReadLimit caps agent frames (metrics, command
+	// responses, config dumps). Without a limit one frame can exhaust memory.
+	wsBrowserReadLimit = 64 << 10
+	wsNodeReadLimit    = 4 << 20
+)
+
+// runMetricHookRecovering runs the node-metric hook in its own goroutine
+// without letting a panic in it (a nil map, a bad conversion) kill the panel.
+func runMetricHookRecovering(hook func(nodeID int64, info SystemInfo), nodeID int64, info SystemInfo) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("node metric hook panicked node_id=%d: %v\n%s", nodeID, r, debug.Stack())
+		}
+	}()
+	hook(nodeID, info)
+}
 
 // commandSequence makes command requestIds unique even when two commands share
 // the same UnixNano timestamp.
@@ -260,6 +280,7 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request, userID int6
 		return
 	}
 	cw := &connWrap{conn: conn}
+	conn.SetReadLimit(wsBrowserReadLimit)
 	_ = conn.SetReadDeadline(time.Now().Add(wsPongWait))
 	conn.SetPongHandler(func(string) error {
 		return conn.SetReadDeadline(time.Now().Add(wsPongWait))
@@ -295,6 +316,7 @@ func (s *Server) handleMonitor(w http.ResponseWriter, r *http.Request, userID in
 		return
 	}
 	cw := &connWrap{conn: conn}
+	conn.SetReadLimit(wsBrowserReadLimit)
 	_ = conn.SetReadDeadline(time.Now().Add(wsPongWait))
 	conn.SetPongHandler(func(string) error {
 		return conn.SetReadDeadline(time.Now().Add(wsPongWait))
@@ -330,6 +352,7 @@ func (s *Server) handleNode(w http.ResponseWriter, r *http.Request, nodeID int64
 		return
 	}
 	cw := &connWrap{conn: conn}
+	conn.SetReadLimit(wsNodeReadLimit)
 	_ = conn.SetReadDeadline(time.Now().Add(wsPongWait))
 	conn.SetPongHandler(func(string) error {
 		return conn.SetReadDeadline(time.Now().Add(wsPongWait))
@@ -424,7 +447,7 @@ func (s *Server) handleNode(w http.ResponseWriter, r *http.Request, nodeID int64
 						onMetric := s.onNodeMetric
 						s.mu.RUnlock()
 						if onMetric != nil {
-							go onMetric(nodeID, sysInfo)
+							go runMetricHookRecovering(onMetric, nodeID, sysInfo)
 						}
 					}
 					// 广播内层 data 给前端（保持平坦结构兼容性）
@@ -450,7 +473,7 @@ func (s *Server) handleNode(w http.ResponseWriter, r *http.Request, nodeID int64
 				onMetric := s.onNodeMetric
 				s.mu.RUnlock()
 				if onMetric != nil {
-					go onMetric(nodeID, sysInfo)
+					go runMetricHookRecovering(onMetric, nodeID, sysInfo)
 				}
 				s.broadcastTyped(nodeID, "metric", msg)
 				continue

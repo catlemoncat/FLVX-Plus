@@ -285,6 +285,16 @@ func (h *Handler) userGroups(w http.ResponseWriter, r *http.Request) {
 	if id <= 0 {
 		return
 	}
+	// Group membership is only the user's own business unless an admin asks.
+	actorID, actorRole, err := userRoleFromRequest(r)
+	if err != nil {
+		response.WriteJSON(w, response.Err(401, "未登录或token已过期"))
+		return
+	}
+	if actorRole != 0 && actorID != id {
+		response.WriteJSON(w, response.Err(403, "权限不足"))
+		return
+	}
 	ids, err := h.repo.GetUserGroupIDsByUserID(id)
 	if err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
@@ -616,15 +626,32 @@ func (h *Handler) persistNodeSSHConfig(nodeID int64, req map[string]interface{},
 		return errors.New("nftables 节点 sudo 模式无效")
 	}
 
+	// Credentials are encrypted at rest when FLVX_PLUS_NOTIFICATION_KEY is set;
+	// values carried over from the existing row are already sealed and pass
+	// through unchanged.
+	sealedPassword, err := sealSSHSecret(password)
+	if err != nil {
+		return fmt.Errorf("加密 SSH 密码失败: %w", err)
+	}
+	sealedPrivateKey, err := sealSSHSecret(privateKey)
+	if err != nil {
+		return fmt.Errorf("加密 SSH 私钥失败: %w", err)
+	}
+	sealedPassphrase, err := sealSSHSecret(passphrase)
+	if err != nil {
+		return fmt.Errorf("加密 SSH 私钥口令失败: %w", err)
+	}
+
 	return h.repo.UpsertNodeSSHConfig(nodeID, repo.NftSSHConfigInput{
-		Host:       host,
-		Port:       port,
-		Username:   username,
-		AuthType:   authType,
-		Password:   password,
-		PrivateKey: privateKey,
-		Passphrase: passphrase,
-		SudoMode:   sudoMode,
+		Host:         host,
+		Port:         port,
+		Username:     username,
+		AuthType:     authType,
+		Password:     sealedPassword,
+		PrivateKey:   sealedPrivateKey,
+		Passphrase:   sealedPassphrase,
+		SudoMode:     sudoMode,
+		ResetHostKey: asBool(cfgMap["resetHostKey"], false),
 	}, now)
 }
 
@@ -693,15 +720,32 @@ func (h *Handler) nodeInstall(w http.ResponseWriter, r *http.Request) {
 	}
 	enabled, proxyURL := h.getGithubProxyConfig()
 
-	var cmd string
+	// -f makes curl fail on a 404 or proxy error page instead of saving it as
+	// install.sh and executing it. Values are single-quoted for the shell: the
+	// proxy URL and the panel address come from operator configuration and could
+	// contain characters the shell would otherwise interpret.
+	installURL := fmt.Sprintf("https://github.com/%s/releases/download/%s/install.sh", githubRepo(), version)
 	if enabled {
-		cmd = fmt.Sprintf("curl -L %s/https://github.com/%s/releases/download/%s/install.sh -o ./install.sh && chmod +x ./install.sh && PROXY_ENABLED=true PROXY_URL=%s VERSION=%s ./install.sh -a %s -s %s",
-			proxyURL, githubRepo(), version, proxyURL, version, processServerAddress(panelAddr), secret)
-	} else {
-		cmd = fmt.Sprintf("curl -L https://github.com/%s/releases/download/%s/install.sh -o ./install.sh && chmod +x ./install.sh && PROXY_ENABLED=false VERSION=%s ./install.sh -a %s -s %s",
-			githubRepo(), version, version, processServerAddress(panelAddr), secret)
+		installURL = proxyURL + "/" + installURL
 	}
-	response.WriteJSON(w, response.OK(cmd))
+	parts := []string{
+		"curl -fsSL " + shellQuote(installURL) + " -o ./install.sh",
+		"chmod +x ./install.sh",
+	}
+	env := "PROXY_ENABLED=false"
+	if enabled {
+		env = "PROXY_ENABLED=true PROXY_URL=" + shellQuote(proxyURL)
+	}
+	parts = append(parts, fmt.Sprintf("%s VERSION=%s ./install.sh -a %s -s %s",
+		env, shellQuote(version), shellQuote(processServerAddress(panelAddr)), shellQuote(secret)))
+	response.WriteJSON(w, response.OK(strings.Join(parts, " && ")))
+}
+
+// shellQuote wraps v in single quotes for a POSIX shell, escaping embedded
+// single quotes. It never returns an empty string, which would vanish from the
+// command line.
+func shellQuote(v string) string {
+	return "'" + strings.ReplaceAll(v, "'", `'\''`) + "'"
 }
 
 func (h *Handler) nodeUpdateOrder(w http.ResponseWriter, r *http.Request) {
@@ -2802,8 +2846,21 @@ func (h *Handler) forwardUpdateOrder(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("请求参数错误"))
 		return
 	}
+	// Validate every ID before writing anything: a user may only reorder the
+	// forwards they are allowed to see, and a partial update would leave the
+	// list half-sorted.
 	for _, f := range req.Forwards {
-		h.repo.UpdateForwardOrder(f.ID, f.Inx, time.Now().UnixMilli())
+		if _, _, _, err := h.resolveForwardAccess(r, f.ID); err != nil {
+			response.WriteJSON(w, response.Err(403, "无权操作转发 "+strconv.FormatInt(f.ID, 10)))
+			return
+		}
+	}
+	now := time.Now().UnixMilli()
+	for _, f := range req.Forwards {
+		if err := h.repo.UpdateForwardOrder(f.ID, f.Inx, now); err != nil {
+			response.WriteJSON(w, response.Err(-2, err.Error()))
+			return
+		}
 	}
 	response.WriteJSON(w, response.OKEmpty())
 }

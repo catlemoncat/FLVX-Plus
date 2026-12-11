@@ -461,6 +461,15 @@ func (h *Handler) monitorServiceCreate(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("目标地址不能为空"))
 		return
 	}
+	// A monitor is a probe the panel (nodeId=0) or a node dials on the user's
+	// behalf. Non-admins get the same target restrictions as forward rules so
+	// monitor permission cannot be used to scan the panel's own network.
+	if !isAdminRequest(r) && !h.allowLocalRemoteAddr() {
+		if err := IsSafeRemoteAddr(target); err != nil {
+			response.WriteJSON(w, response.ErrDefault("目标地址不允许: "+err.Error()))
+			return
+		}
+	}
 
 	limits := h.resolveServiceMonitorLimits()
 

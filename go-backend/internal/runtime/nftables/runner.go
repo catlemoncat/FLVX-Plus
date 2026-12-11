@@ -3,6 +3,7 @@ package nftables
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"fmt"
 	"net"
 	"strings"
@@ -168,7 +169,7 @@ func buildSSHClientConfig(cfg SSHConfig) (*ssh.ClientConfig, error) {
 	return &ssh.ClientConfig{
 		User:            strings.TrimSpace(cfg.Username),
 		Auth:            auth,
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		HostKeyCallback: hostKeyCallback(cfg),
 		Timeout:         15 * time.Second,
 	}, nil
 }
@@ -238,4 +239,30 @@ func normalizedSSHPort(port int) int {
 		return 22
 	}
 	return port
+}
+
+// hostKeyCallback implements trust-on-first-use for the node's SSH host key.
+// The first successful connection records the key through cfg.OnHostKey; every
+// later connection must present the same key, so a man-in-the-middle between
+// the panel and the node can no longer capture the SSH credentials or inject
+// nftables rules. The previous behaviour accepted any host key.
+func hostKeyCallback(cfg SSHConfig) ssh.HostKeyCallback {
+	pinned := strings.TrimSpace(cfg.HostKey)
+	onFirstUse := cfg.OnHostKey
+	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+		presented := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))
+		if pinned == "" {
+			if onFirstUse != nil {
+				if err := onFirstUse(presented); err != nil {
+					return fmt.Errorf("记录 SSH 主机密钥失败: %w", err)
+				}
+			}
+			return nil
+		}
+		if subtle.ConstantTimeCompare([]byte(pinned), []byte(presented)) == 1 {
+			return nil
+		}
+		return fmt.Errorf("SSH 主机密钥与首次连接时记录的不一致（当前 %s）；如果节点确实重装过，请重新保存该节点的 SSH 配置以重置记录",
+			ssh.FingerprintSHA256(key))
+	}
 }

@@ -158,7 +158,7 @@ func (c *KeygenClient) ValidateKeyWithMachine(key, fingerprint, machineID string
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxLicenseErrorBodyBytes))
 		return nil, &APIError{Operation: "validate license", StatusCode: resp.StatusCode, Body: string(body)}
 	}
 
@@ -191,7 +191,7 @@ func (c *KeygenClient) GetMachineID(fingerprint string) (string, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxLicenseErrorBodyBytes))
 		return "", &APIError{Operation: "retrieve machine", StatusCode: resp.StatusCode, Body: string(body)}
 	}
 
@@ -234,7 +234,7 @@ func (c *KeygenClient) ValidateKey(key string) (*ValidateResponse, error) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxLicenseErrorBodyBytes))
 		return nil, &APIError{Operation: "validate license", StatusCode: resp.StatusCode, Body: string(body)}
 	}
 
@@ -273,7 +273,7 @@ func (c *KeygenClient) ActivateMachine(licenseID, fingerprint string) (string, e
 		return "", err
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxLicenseResponseBodyBytes))
 
 	if resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusOK {
 		var machineResp MachineResponse
@@ -291,3 +291,10 @@ func (c *KeygenClient) ActivateMachine(licenseID, fingerprint string) (string, e
 
 	return "", &APIError{Operation: "activate machine", StatusCode: resp.StatusCode, Body: string(body)}
 }
+
+// Response bodies from the license server are bounded so a misbehaving or
+// spoofed server cannot exhaust panel memory.
+const (
+	maxLicenseErrorBodyBytes    = 64 << 10
+	maxLicenseResponseBodyBytes = 1 << 20
+)

@@ -131,7 +131,7 @@ func (c *FederationClient) Connect(url, token, localDomain string) (*RemoteNodeI
 	defer resp.Body.Close()
 
 	if resp.StatusCode != 200 {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxFederationErrorBodyBytes))
 		return nil, fmt.Errorf("remote error %d: %s", resp.StatusCode, string(body))
 	}
 
@@ -175,7 +175,7 @@ func (c *FederationClient) CreateTunnel(url, token, localDomain, protocol string
 	defer resp.Body.Close()
 
 	if resp.StatusCode != 200 {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxFederationErrorBodyBytes))
 		return nil, fmt.Errorf("remote error %d: %s", resp.StatusCode, string(body))
 	}
 
@@ -214,7 +214,7 @@ func (c *FederationClient) ReservePort(url, token, localDomain string, reqData R
 	defer resp.Body.Close()
 
 	if resp.StatusCode != 200 {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxFederationErrorBodyBytes))
 		return nil, fmt.Errorf("remote error %d: %s", resp.StatusCode, string(body))
 	}
 
@@ -256,7 +256,7 @@ func (c *FederationClient) ApplyRole(url, token, localDomain string, reqData Run
 		if reqData.RelayAuth != nil {
 			return nil, fmt.Errorf("remote authenticated relay apply failed: HTTP %d", resp.StatusCode)
 		}
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxFederationErrorBodyBytes))
 		return nil, fmt.Errorf("remote error %d: %s", resp.StatusCode, string(body))
 	}
 
@@ -302,7 +302,7 @@ func (c *FederationClient) ReleaseRole(url, token, localDomain string, reqData R
 	defer resp.Body.Close()
 
 	if resp.StatusCode != 200 {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxFederationErrorBodyBytes))
 		return fmt.Errorf("remote error %d: %s", resp.StatusCode, string(body))
 	}
 
@@ -340,7 +340,7 @@ func (c *FederationClient) Diagnose(url, token, localDomain string, reqData Runt
 	defer resp.Body.Close()
 
 	if resp.StatusCode != 200 {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxFederationErrorBodyBytes))
 		return nil, fmt.Errorf("remote error %d: %s", resp.StatusCode, string(body))
 	}
 
@@ -383,7 +383,7 @@ func (c *FederationClient) Command(url, token, localDomain string, reqData Runti
 	defer resp.Body.Close()
 
 	if resp.StatusCode != 200 {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxFederationErrorBodyBytes))
 		return nil, fmt.Errorf("remote error %d: %s", resp.StatusCode, string(body))
 	}
 
@@ -401,3 +401,8 @@ func (c *FederationClient) Command(url, token, localDomain string, reqData Runti
 
 	return &res.Data, nil
 }
+
+// maxFederationErrorBodyBytes bounds how much of a peer's error response is read
+// into memory for the error message; a hostile peer could otherwise stream
+// gigabytes.
+const maxFederationErrorBodyBytes = 64 << 10

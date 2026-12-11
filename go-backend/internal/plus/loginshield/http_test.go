@@ -87,3 +87,31 @@ func TestPasskeyCompatibleWholeBody(t *testing.T) {
 		}
 	}
 }
+
+func TestClientAddrTrustsOnlyRealIPFromLocalPeer(t *testing.T) {
+	mk := func(remote string, headers map[string]string) *http.Request {
+		r := httptest.NewRequest(http.MethodPost, "/", nil)
+		r.RemoteAddr = remote
+		for k, v := range headers {
+			r.Header.Set(k, v)
+		}
+		return r
+	}
+	// Behind the bundled nginx every login shares the loopback peer; X-Real-IP
+	// (set by nginx from $remote_addr) keys the budget per real client.
+	if got := ClientAddr(mk("127.0.0.1:5000", map[string]string{"X-Real-IP": "203.0.113.7"})); got != "203.0.113.7" {
+		t.Fatalf("expected X-Real-IP from loopback peer, got %q", got)
+	}
+	// X-Forwarded-For is client-appendable and therefore never trusted.
+	if got := ClientAddr(mk("127.0.0.1:5000", map[string]string{"X-Forwarded-For": "203.0.113.8"})); got != "127.0.0.1:5000" {
+		t.Fatalf("expected X-Forwarded-For to be ignored, got %q", got)
+	}
+	// A public peer is the client itself; its headers are ignored.
+	if got := ClientAddr(mk("198.51.100.9:6000", map[string]string{"X-Real-IP": "203.0.113.7"})); got != "198.51.100.9:6000" {
+		t.Fatalf("expected public peer address, got %q", got)
+	}
+	// Garbage in X-Real-IP falls back to the peer.
+	if got := ClientAddr(mk("10.0.0.2:7000", map[string]string{"X-Real-IP": "not-an-ip"})); got != "10.0.0.2:7000" {
+		t.Fatalf("expected fallback to peer, got %q", got)
+	}
+}

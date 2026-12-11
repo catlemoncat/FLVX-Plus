@@ -2,7 +2,10 @@ package handler
 
 import (
 	"errors"
+	"log"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"go-backend/internal/http/response"
@@ -41,30 +44,68 @@ func (h *Handler) enforceUserQuotaIfNeeded(userID int64, quota *model.UserQuotaV
 	if h == nil || h.repo == nil || userID <= 0 || quota == nil {
 		return
 	}
-	if quota.DisabledByQuota == 1 || !isUserQuotaExceeded(quota) {
+	if !isUserQuotaExceeded(quota) {
 		return
 	}
 
+	// Even after the quota has been marked as enforced, a forward whose pause
+	// failed earlier (node offline, command timeout) is still running. Each call
+	// therefore re-checks for active forwards instead of returning early, so the
+	// pause is retried on the next traffic report rather than never.
 	forwards, err := h.listActiveForwardsByUser(userID)
 	if err != nil {
+		log.Printf("quota enforcement: list forwards failed user_id=%d err=%v", userID, err)
 		return
 	}
-	pausedIDs := make([]int64, 0, len(forwards))
+	pausedIDs := parsePausedForwardIDs(quota.PausedForwardIDs)
 	now := time.Now().UnixMilli()
+	activeLeft := 0
 	for i := range forwards {
 		forward := &forwards[i]
 		if forward.Status != 1 {
 			continue
 		}
 		if err := h.controlForwardServices(forward, "PauseService", false); err != nil {
+			log.Printf("quota enforcement: pause failed user_id=%d forward_id=%d err=%v (will retry)", userID, forward.ID, err)
+			activeLeft++
 			continue
 		}
 		if err := h.repo.UpdateForwardStatus(forward.ID, 0, now); err != nil {
+			log.Printf("quota enforcement: status update failed user_id=%d forward_id=%d err=%v", userID, forward.ID, err)
+			activeLeft++
 			continue
 		}
-		pausedIDs = append(pausedIDs, forward.ID)
+		pausedIDs = appendUniqueID(pausedIDs, forward.ID)
 	}
-	_ = h.repo.MarkUserQuotaDisabled(userID, pausedIDs, now)
+	if quota.DisabledByQuota == 1 && activeLeft == 0 && len(pausedIDs) == len(parsePausedForwardIDs(quota.PausedForwardIDs)) {
+		return // nothing changed since the last enforcement
+	}
+	if err := h.repo.MarkUserQuotaDisabled(userID, pausedIDs, now); err != nil {
+		log.Printf("quota enforcement: mark disabled failed user_id=%d err=%v", userID, err)
+	}
+}
+
+func parsePausedForwardIDs(raw string) []int64 {
+	out := make([]int64, 0)
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if id, err := strconv.ParseInt(part, 10, 64); err == nil && id > 0 {
+			out = appendUniqueID(out, id)
+		}
+	}
+	return out
+}
+
+func appendUniqueID(ids []int64, id int64) []int64 {
+	for _, existing := range ids {
+		if existing == id {
+			return ids
+		}
+	}
+	return append(ids, id)
 }
 
 func (h *Handler) applyUserQuotaRelease(release *repo.UserQuotaRelease, now int64) {

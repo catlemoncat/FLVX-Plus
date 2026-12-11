@@ -47,7 +47,7 @@ func (h *Handler) collectNftablesNodeTraffic(nodeID int64, cfgModel *model.NodeS
 		log.Printf("nftables traffic collection failed op=collect node_id=%d err=%v", nodeID, "nftables manager not initialized")
 		return
 	}
-	sshCfg, err := sshConfigFromModel(cfgModel)
+	sshCfg, err := h.sshConfigFromModel(cfgModel)
 	if err != nil {
 		log.Printf("nftables traffic collection failed op=ssh_config node_id=%d err=%v", nodeID, err)
 		return

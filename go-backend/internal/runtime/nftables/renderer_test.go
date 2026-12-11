@@ -159,7 +159,7 @@ func TestRuleHashIsStable(t *testing.T) {
 	}
 }
 
-func TestRuleHashIgnoresBindIPWhenRenderingDoesNotUseIt(t *testing.T) {
+func TestRuleHashChangesWithBindIPBecauseItIsRendered(t *testing.T) {
 	base := Rule{
 		ForwardID:  42,
 		InPort:     24000,
@@ -169,8 +169,35 @@ func TestRuleHashIgnoresBindIPWhenRenderingDoesNotUseIt(t *testing.T) {
 	}
 	withBind := base
 	withBind.BindIP = "192.0.2.10"
+	if RuleHash(base) == RuleHash(withBind) {
+		t.Fatalf("expected bind IP to change the hash since it changes the rendered rule")
+	}
 
-	if RuleHash(base) != RuleHash(withBind) {
-		t.Fatalf("expected bind IP to be ignored by hash when it is not rendered")
+	// Wildcard binds render nothing extra and must hash like an unbound rule so
+	// existing nodes are not re-applied after upgrading.
+	for _, wildcard := range []string{"0.0.0.0", "::", "[::]", "   "} {
+		w := base
+		w.BindIP = wildcard
+		if RuleHash(w) != RuleHash(base) {
+			t.Fatalf("expected wildcard bind %q to hash like an unbound rule", wildcard)
+		}
+	}
+}
+
+func TestRenderTableRestrictsBoundRuleToBindAddress(t *testing.T) {
+	plan := NodePlan{NodeID: 1, Rules: []Rule{
+		{ForwardID: 1, InPort: 24000, BindIP: "192.0.2.10", TargetHost: "198.51.100.20", TargetPort: 443, Protocols: []string{"tcp"}},
+		{ForwardID: 2, InPort: 24001, BindIP: "2001:db8::10", TargetHost: "2001:db8::20", TargetPort: 443, Protocols: []string{"udp"}},
+		{ForwardID: 3, InPort: 24002, TargetHost: "198.51.100.30", TargetPort: 80, Protocols: []string{"tcp"}},
+	}}
+	script := RenderTable(plan)
+	for _, want := range []string{
+		"ip daddr 192.0.2.10 tcp dport 24000 counter dnat ip to 198.51.100.20:443",
+		"ip6 daddr 2001:db8::10 udp dport 24001 counter dnat ip6 to [2001:db8::20]:443",
+		"    tcp dport 24002 counter dnat ip to 198.51.100.30:80",
+	} {
+		if !strings.Contains(script, want) {
+			t.Fatalf("rendered table missing %q:\n%s", want, script)
+		}
 	}
 }

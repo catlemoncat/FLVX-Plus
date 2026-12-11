@@ -1,7 +1,6 @@
 package contract_test
 
 import (
-	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -52,7 +51,7 @@ func TestFlowUploadAggregatesRepeatedItemsAndDisablesQuotaImmediately(t *testing
 	if err != nil {
 		t.Fatalf("marshal body: %v", err)
 	}
-	req := httptest.NewRequest(http.MethodPost, "/flow/upload?secret="+node.Secret, bytes.NewReader(body))
+	req := encryptedFlowRequest(t, node.Secret, body)
 	res := httptest.NewRecorder()
 	router.ServeHTTP(res, req)
 
@@ -87,7 +86,7 @@ func TestFlowUploadAggregatesRepeatedItemsAndDisablesQuotaImmediately(t *testing
 	if err != nil {
 		t.Fatalf("marshal body: %v", err)
 	}
-	req = httptest.NewRequest(http.MethodPost, "/flow/upload?secret="+node.Secret, bytes.NewReader(body))
+	req = encryptedFlowRequest(t, node.Secret, body)
 	res = httptest.NewRecorder()
 	router.ServeHTTP(res, req)
 

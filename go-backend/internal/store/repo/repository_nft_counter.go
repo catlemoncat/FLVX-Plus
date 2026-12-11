@@ -51,6 +51,7 @@ func (r *Repository) ListNftablesNodesForCollection() ([]NftablesCollectionNode,
 		Password    string `gorm:"column:password"`
 		PrivateKey  string `gorm:"column:private_key"`
 		Passphrase  string `gorm:"column:passphrase"`
+		HostKey     string `gorm:"column:host_key"`
 		SudoMode    string `gorm:"column:sudo_mode"`
 		CreatedTime int64  `gorm:"column:created_time"`
 		UpdatedTime int64  `gorm:"column:updated_time"`
@@ -58,7 +59,7 @@ func (r *Repository) ListNftablesNodesForCollection() ([]NftablesCollectionNode,
 
 	var rows []collectionRow
 	if err := r.db.Table("node").
-		Select("node.id AS node_id, node_ssh_config.id AS config_id, node_ssh_config.host, node_ssh_config.port, node_ssh_config.username, node_ssh_config.auth_type, node_ssh_config.password, node_ssh_config.private_key, node_ssh_config.passphrase, node_ssh_config.sudo_mode, node_ssh_config.created_time, node_ssh_config.updated_time").
+		Select("node.id AS node_id, node_ssh_config.id AS config_id, node_ssh_config.host, node_ssh_config.port, node_ssh_config.username, node_ssh_config.auth_type, node_ssh_config.password, node_ssh_config.private_key, node_ssh_config.passphrase, node_ssh_config.host_key, node_ssh_config.sudo_mode, node_ssh_config.created_time, node_ssh_config.updated_time").
 		Joins("JOIN node_ssh_config ON node_ssh_config.node_id = node.id").
 		Where("node.status = ? AND LOWER(TRIM(node.forward_mode)) = ?", 1, "nftables").
 		Order("node.id ASC").
@@ -80,6 +81,7 @@ func (r *Repository) ListNftablesNodesForCollection() ([]NftablesCollectionNode,
 				Password:    nullStringFromInterface(row.Password),
 				PrivateKey:  nullStringFromInterface(row.PrivateKey),
 				Passphrase:  nullStringFromInterface(row.Passphrase),
+				HostKey:     nullStringFromInterface(row.HostKey),
 				SudoMode:    row.SudoMode,
 				CreatedTime: row.CreatedTime,
 				UpdatedTime: row.UpdatedTime,

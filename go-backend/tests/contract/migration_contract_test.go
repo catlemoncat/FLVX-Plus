@@ -26,7 +26,6 @@ import (
 func TestCaptchaVerifyLoginContract(t *testing.T) {
 	secret := "contract-jwt-secret"
 	router, r := setupContractRouter(t, secret)
-	verifiedToken := ""
 
 	if err := r.DB().Exec(`
 		INSERT INTO vite_config(name, value, time)
@@ -47,7 +46,10 @@ func TestCaptchaVerifyLoginContract(t *testing.T) {
 		assertCode(t, resp, 0)
 	})
 
-	t.Run("captcha verify remains compatible without cloudflare secret", func(t *testing.T) {
+	// The old server accepted any {"id","data":"ok"} pair when no Turnstile
+	// secret was configured and handed back a valid token, which let any client
+	// pre-mint captcha tokens. Only a configured Turnstile can mint one now.
+	t.Run("captcha verify is refused without cloudflare secret", func(t *testing.T) {
 		verifyReq := httptest.NewRequest(http.MethodPost, "/api/v1/captcha/verify", bytes.NewBufferString(`{"id":"captcha-token-1","data":"ok"}`))
 		verifyReq.Header.Set("Content-Type", "application/json")
 		verifyResp := httptest.NewRecorder()
@@ -63,26 +65,19 @@ func TestCaptchaVerifyLoginContract(t *testing.T) {
 		if err := json.NewDecoder(verifyResp.Body).Decode(&verifyOut); err != nil {
 			t.Fatalf("decode captcha verify response: %v", err)
 		}
-		if !verifyOut.Success || verifyOut.Data.ValidToken != "captcha-token-1" {
-			t.Fatalf("unexpected captcha verify payload: success=%v token=%q", verifyOut.Success, verifyOut.Data.ValidToken)
+		if verifyOut.Success || verifyOut.Data.ValidToken != "" {
+			t.Fatalf("captcha verify must not mint tokens without Turnstile: success=%v token=%q", verifyOut.Success, verifyOut.Data.ValidToken)
 		}
-
-		verifiedToken = verifyOut.Data.ValidToken
 	})
 
-	if err := r.DB().Exec(`
-		INSERT INTO vite_config(name, value, time)
-		VALUES(?, ?, ?)
-		ON CONFLICT(name) DO UPDATE SET value = excluded.value, time = excluded.time
-	`, "cloudflare_site_key", "test-site-key", time.Now().UnixMilli()).Error; err != nil {
-		t.Fatalf("set cloudflare site key: %v", err)
-	}
-	if err := r.DB().Exec(`
-		INSERT INTO vite_config(name, value, time)
-		VALUES(?, ?, ?)
-		ON CONFLICT(name) DO UPDATE SET value = excluded.value, time = excluded.time
-	`, "cloudflare_secret_key", "test-secret-key", time.Now().UnixMilli()).Error; err != nil {
-		t.Fatalf("set cloudflare secret key: %v", err)
+	for name, value := range map[string]string{"cloudflare_site_key": "test-site-key", "cloudflare_secret_key": "test-secret-key"} {
+		if err := r.DB().Exec(`
+			INSERT INTO vite_config(name, value, time)
+			VALUES(?, ?, ?)
+			ON CONFLICT(name) DO UPDATE SET value = excluded.value, time = excluded.time
+		`, name, value, time.Now().UnixMilli()).Error; err != nil {
+			t.Fatalf("set %s: %v", name, err)
+		}
 	}
 
 	t.Run("login denied without verified captcha token", func(t *testing.T) {
@@ -96,7 +91,9 @@ func TestCaptchaVerifyLoginContract(t *testing.T) {
 		assertCodeMsg(t, resp, -1, "验证码校验失败")
 	})
 
-	t.Run("whmcs api client bypasses captcha", func(t *testing.T) {
+	// The X-FLVX-API-Client header used to skip the captcha entirely. A header
+	// is free to send, so it was a bypass for password guessing; it is ignored.
+	t.Run("api client header does not bypass captcha", func(t *testing.T) {
 		body := bytes.NewBufferString(`{"username":"admin_user","password":"admin_user","captchaId":""}`)
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/user/login", body)
 		req.Header.Set("Content-Type", "application/json")
@@ -105,28 +102,12 @@ func TestCaptchaVerifyLoginContract(t *testing.T) {
 
 		router.ServeHTTP(resp, req)
 
-		assertCode(t, resp, 0)
+		assertCodeMsg(t, resp, -1, "验证码校验失败")
 	})
 
-	t.Run("captcha token is one-time and consumed by login", func(t *testing.T) {
-		if strings.TrimSpace(verifiedToken) == "" {
-			t.Fatalf("expected verified token from compatibility captcha verify")
-		}
-
-		loginBody := bytes.NewBufferString(`{"username":"admin_user","password":"admin_user","captchaId":"` + verifiedToken + `"}`)
-		loginReq := httptest.NewRequest(http.MethodPost, "/api/v1/user/login", loginBody)
-		loginReq.Header.Set("Content-Type", "application/json")
-		loginResp := httptest.NewRecorder()
-		router.ServeHTTP(loginResp, loginReq)
-		assertCode(t, loginResp, 0)
-
-		replayBody := bytes.NewBufferString(`{"username":"admin_user","password":"admin_user","captchaId":"` + verifiedToken + `"}`)
-		replayReq := httptest.NewRequest(http.MethodPost, "/api/v1/user/login", replayBody)
-		replayReq.Header.Set("Content-Type", "application/json")
-		replayResp := httptest.NewRecorder()
-		router.ServeHTTP(replayResp, replayReq)
-		assertCodeMsg(t, replayResp, -1, "验证码校验失败")
-	})
+	// Minting a token needs a Turnstile round trip; the one-time semantics of
+	// the token are covered by TestCaptchaTokenIsOneTimeAndConsumedByLogin in
+	// the handler package, which stubs the Turnstile client.
 }
 
 func TestPublicConfigGetAndAuthConfigContract(t *testing.T) {

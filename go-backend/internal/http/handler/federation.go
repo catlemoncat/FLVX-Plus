@@ -1246,6 +1246,16 @@ func (h *Handler) federationRuntimeApplyRole(w http.ResponseWriter, r *http.Requ
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
 	}
+	// A federation peer is a remote panel, not a local admin: its targets get
+	// the same internal-network restrictions as a normal user's forward rules.
+	if !h.allowLocalRemoteAddr() {
+		for _, target := range req.Targets {
+			if err := IsSafeRemoteAddr(strings.TrimSpace(target.Host)); err != nil {
+				response.WriteJSON(w, response.Err(403, "target not allowed: "+err.Error()))
+				return
+			}
+		}
+	}
 	if req.RelayAuth != nil {
 		encoded, _ := json.Marshal(req.RelayAuth)
 		runtime.RelayAuth = string(encoded)
@@ -1433,6 +1443,11 @@ func (h *Handler) federationRuntimeCommand(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if strings.EqualFold(cmd, "tcpping") {
+		// The peer chooses the probe target; keep it off the node's own networks.
+		if err := h.validatePeerPingTarget(req.Data); err != nil {
+			response.WriteJSON(w, response.Err(403, err.Error()))
+			return
+		}
 		res, err := h.sendNodeCommand(share.NodeID, "TcpPing", req.Data, false, false)
 		if err != nil {
 			response.WriteJSON(w, response.ErrDefault(err.Error()))
@@ -1812,11 +1827,60 @@ func resolvePeerClientIP(r *http.Request) net.IP {
 	return remoteIP
 }
 
+// validatePeerPingTarget applies the forward-target address policy to the
+// host a federation peer wants a shared node to probe. The payload is the
+// agent's TcpPing shape ({"ip": ..., "port": ..., ...}); "host" is accepted as
+// an alias. A payload without a host is rejected rather than forwarded blindly.
+func (h *Handler) validatePeerPingTarget(data interface{}) error {
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return errors.New("invalid ping payload")
+	}
+	var payload struct {
+		IP    string      `json:"ip"`
+		Host  string      `json:"host"`
+		Count int         `json:"count"`
+		Port  interface{} `json:"port"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return errors.New("invalid ping payload")
+	}
+	host := strings.TrimSpace(payload.IP)
+	if host == "" {
+		host = strings.TrimSpace(payload.Host)
+	}
+	if host == "" {
+		return errors.New("ping target is required")
+	}
+	if payload.Count > 20 {
+		return errors.New("ping count too large")
+	}
+	if h != nil && h.allowLocalRemoteAddr() {
+		return nil
+	}
+	if err := IsSafeRemoteAddr(host); err != nil {
+		return fmt.Errorf("ping target not allowed: %v", err)
+	}
+	return nil
+}
+
+// parseForwardedFor walks X-Forwarded-For from the right (the entry the
+// trusted reverse proxy appended) and returns the first hop that is not itself
+// a trusted proxy. The left-most entry is whatever the client sent, so reading
+// it first would let any caller choose the IP the allow-list is checked against.
 func parseForwardedFor(raw string) net.IP {
-	for _, part := range strings.Split(raw, ",") {
-		if ip := parseIPLiteral(part); ip != nil {
-			return ip
+	parts := strings.Split(raw, ",")
+	for i := len(parts) - 1; i >= 0; i-- {
+		ip := parseIPLiteral(parts[i])
+		if ip == nil {
+			continue
 		}
+		// Hops that are themselves trusted proxies are skipped so a chain of
+		// proxies still resolves to the first address the trusted edge observed.
+		if isTrustedProxyIP(ip) && i > 0 {
+			continue
+		}
+		return ip
 	}
 	return nil
 }

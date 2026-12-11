@@ -221,14 +221,18 @@ type agentUpgradeTarget struct {
 }
 
 func (t agentUpgradeTarget) commandPayload() map[string]interface{} {
-	payload := map[string]interface{}{
+	// checksums is always present: the agent refuses an upgrade command without
+	// panel-supplied digests, because the checksumUrl may go through the same
+	// mirror as the binary and so proves nothing on its own.
+	checksums := t.Checksums
+	if checksums == nil {
+		checksums = map[string]string{}
+	}
+	return map[string]interface{}{
 		"downloadUrl": t.DownloadURL,
 		"checksumUrl": t.ChecksumURL,
+		"checksums":   checksums,
 	}
-	if len(t.Checksums) > 0 {
-		payload["checksums"] = t.Checksums
-	}
-	return payload
 }
 
 // resolveAgentUpgradeTarget picks the binary a node should upgrade to.
@@ -246,11 +250,15 @@ func (h *Handler) resolveAgentUpgradeTarget(channel, requestedVersion string) (a
 		if err != nil {
 			return agentUpgradeTarget{}, err
 		}
+		checksums := plusAgentLocalChecksums()
+		if len(checksums) == 0 {
+			return agentUpgradeTarget{}, fmt.Errorf("本地 Agent 发布目录缺少 gost-<arch>.sha256 校验文件，已拒绝下发无校验的升级")
+		}
 		return agentUpgradeTarget{
 			Version:     version,
 			DownloadURL: plusAgentArtifactURL(base, "gost-{ARCH}"),
 			ChecksumURL: plusAgentArtifactURL(base, "gost-{ARCH}.sha256"),
-			Checksums:   plusAgentLocalChecksums(),
+			Checksums:   checksums,
 		}, nil
 	}
 
