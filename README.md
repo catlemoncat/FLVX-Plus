@@ -4,7 +4,7 @@
 
 FLVX Plus 在上游 FLVX 的基础上重做了界面与部署方式，并把节点安装、Agent 分发、版本发布全部收回到本仓库自己手里：**不依赖上游仓库，也不依赖任何第三方 GitHub 加速站**。
 
-> 仓库：<https://github.com/catlemoncat/FLVX-Plus> · 许可证：GPL-3.0（见 [LICENSE](LICENSE)），上游组件保留 Apache-2.0 声明（见 [NOTICE](NOTICE)）
+> 仓库：<https://github.com/catlemoncat/FLVX-Plus> · 许可证：GPL-3.0（见 [LICENSE](LICENSE)）；继承自 flux-panel 的组件保留 Apache-2.0 声明，`go-gost/` 分叉自 go-gost/gost 与 go-gost/x（MIT，见 [go-gost/LICENSE](go-gost/LICENSE)），详见 [NOTICE](NOTICE)
 
 ## 功能
 
@@ -36,7 +36,7 @@ FLVX Plus 在上游 FLVX 的基础上重做了界面与部署方式，并把节�
 
 ## 快速部署（Docker 一键）
 
-要求：Linux x86_64 / arm64，1 核 1 GB 以上（首次构建前端建议 ≥ 2 GB 或先加 swap），能访问 Docker Hub。
+要求：Linux x86_64 / arm64，1 核 1 GB 以上（首次构建前端建议 ≥ 2 GB 或先加 swap），Docker **23+**（自带 Buildx，用于交叉编译 Agent；20.10 需另装 `docker-buildx-plugin`）与 Compose v2，能访问 Docker Hub。
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/catlemoncat/FLVX-Plus/main/panel_install.sh -o panel_install.sh && bash panel_install.sh
@@ -90,7 +90,7 @@ curl -fsSL http://面板地址/api/v1/public/agent/install.sh -o ./install.sh &&
 PROXY_ENABLED=false DOWNLOAD_BASE_URL=http://面板地址/api/v1/public/agent VERSION=<版本> ./install.sh -a <面板地址> -s <节点密钥>
 ```
 
-安装脚本从**面板**下载 `gost-<arch>` 与 `.sha256`，校验不通过即中止；更新时先下载、校验、冒烟测试，再停旧服务替换，新版本起不来会自动回滚。节点上线后在「节点管理」和「链路画布」中可见；面板里的「升级节点」同样只分发本面板构建的版本。
+安装脚本从**面板**下载 `gost-<arch>` 与 `.sha256`，校验文件取不到或不匹配即中止（没有校验值就不安装，任何模式下都一样）；安装 / 更新都先下载、校验、冒烟测试，再停旧服务替换，新版本起不来会自动恢复旧二进制、旧配置并拉起旧服务，脚本以非零退出码结束。节点上线后在「节点管理」和「链路画布」中可见；面板里的「升级节点」同样只分发本面板构建的版本。
 
 两个前提：
 
@@ -104,14 +104,14 @@ PROXY_ENABLED=false DOWNLOAD_BASE_URL=http://面板地址/api/v1/public/agent VE
 1. `.env` 里把 `FLVX_PLUS_AGENT_DIR` 设为空，让节点改从 Releases 下载 Agent；
 2. 使用「系统设置 → 系统升级」的面板一键升级（基于发布镜像的安装方式）。
 
-这两种场景都只会访问 **本仓库**（`FLVX_GITHUB_REPO`，默认 `catlemoncat/FLVX-Plus`），Agent 的校验值始终直接从 github.com 获取，取不到就拒绝升级，不会信任镜像站提供的校验文件。
+这两种场景都只会访问 **本仓库**（`FLVX_GITHUB_REPO`，默认 `catlemoncat/FLVX-Plus`）。校验值始终**直接从 github.com** 获取，绝不经过加速代理：面板升级节点时如此，`install.sh` 在 GitHub 模式下也会自己拼出 `https://github.com/<仓库>/releases/download/<版本>/gost-<arch>.sha256` 直连下载，取不到或不匹配就中止；面板自升级同样直连下载 `docker-compose-v4/v6.yml.sha256` 校验 compose 文件。加速代理只用来传二进制。
 
-如果服务器访问 GitHub 困难，可以配置**自己部署的**前缀式加速代理（例如基于 gh-proxy 自建）：
+如果服务器访问 GitHub 困难，可以配置**自己部署的**前缀式加速代理（例如基于 gh-proxy 自建；注意 gh-proxy 只放行 `github.com/<仓库>/releases|archive|blob|raw` 与 `raw.githubusercontent.com`，`api.github.com` 永远直连）：
 
 - `.env`：`FLVX_GITHUB_PROXY_URL=https://mirror.example.com`、`FLVX_GITHUB_PROXY_ENABLED=true`；
 - 或登录面板后在「系统设置 → GitHub 加速」开启并填写地址。
 
-加速默认关闭，没有内置任何第三方地址；`panel_install.sh` 与 `install.sh` 也接受 `PROXY_URL=https://mirror.example.com` 环境变量。
+加速默认关闭，没有内置任何第三方地址。`install.sh` 接受 `PROXY_URL=https://mirror.example.com`（只加速二进制下载）；`panel_install.sh` 的 `PROXY_URL` 只用于 `git clone` 本仓库，并写入 `.env` 的 `FLVX_GITHUB_PROXY_URL` / `FLVX_GITHUB_PROXY_ENABLED` 供面板使用——它不能加速 Docker Hub、Go 模块或 npm 依赖，`deploy.sh` 也不读取它。
 
 ## 发布新版本
 
@@ -121,7 +121,7 @@ PROXY_ENABLED=false DOWNLOAD_BASE_URL=http://面板地址/api/v1/public/agent VE
 git tag v2.6.0 && git push origin v2.6.0
 ```
 
-工作流会构建 `gost-amd64` / `gost-arm64` 及 `.sha256`、固定版本号的 `install.sh`、`panel_install.sh`、`docker-compose-v4/v6.yml` 并发布到 GitHub Release，同时把面板镜像推送到 `ghcr.io/catlemoncat/flvx-plus-backend` 与 `flvx-plus-frontend`。每次 push / PR 还会运行 [`ci-build.yml`](.github/workflows/ci-build.yml)（Go 构建 + 测试、前端构建、安装脚本回归、Alpine OpenRC 生命周期测试）。
+工作流先校验版本号（必须形如 `v1.2.3` 或 `v1.2.3-rc1`，带 `-` 的视为预发布，不会覆盖 `:latest` 镜像），再运行后端 / Agent / 前端的构建与测试；通过后构建 `gost-amd64` / `gost-arm64`、固定版本号的 `install.sh`、`panel_install.sh`、`docker-compose-v4/v6.yml`，并为每个文件发布一份 `<文件名>.sha256`（`sha256sum` 格式）到 GitHub Release，同时把面板镜像推送到 `ghcr.io/catlemoncat/flvx-plus-backend` 与 `flvx-plus-frontend`。第三方 Action 均按 commit SHA 固定。每次 push / PR 还会运行 [`ci-build.yml`](.github/workflows/ci-build.yml)（Go 构建 + `-race` 测试 + govulncheck、前端 lint / 测试 / 构建、ShellCheck、安装脚本回归、Alpine OpenRC 生命周期测试）；依赖更新由 [Dependabot](.github/dependabot.yml) 每周检查。
 
 ## 开发
 
@@ -137,18 +137,19 @@ git tag v2.6.0 && git push origin v2.6.0
 构建环境：Go **1.26.10+**（Go 1.27 需 1.27.3+），Node.js **22.23.4**（`.node-version`），pnpm 10.28.1。
 
 ```bash
-(cd go-backend && go test ./...)
+(cd go-backend && go test -race ./...)
 (cd go-gost && go test ./... && cd x && go test ./...)
-(cd vite-frontend && pnpm install && pnpm run build)
+(cd vite-frontend && pnpm install && pnpm run lint && pnpm test && pnpm run build)
 bash test-install-scripts-proxy.sh
+shellcheck -S warning install.sh panel_install.sh deploy.sh release/manage.sh
 ```
 
-约定见 [AGENTS.md](AGENTS.md)；版本变更记录见 [FLVX-PLUS-UI-REDESIGN.md](FLVX-PLUS-UI-REDESIGN.md)；安全更新说明见 [docs/security](docs/security/2026-10-runtime-updates.md)。
+约定见 [AGENTS.md](AGENTS.md)；版本变更记录见 [FLVX-PLUS-UI-REDESIGN.md](FLVX-PLUS-UI-REDESIGN.md)；安全更新说明见 [docs/security](docs/security/2026-10-runtime-updates.md)；历史工作日志与编号计划归档在 [docs/archive](docs/archive/README.md)。
 
 ## 来源与许可
 
-- 本项目分叉自 [FLVX](https://github.com/Sagit-chu/flvx)（GPL-3.0），FLVX 又源于 [flux-panel](https://github.com/bqlpfy/flux-panel)（Apache-2.0）；转发核心基于 [go-gost](https://github.com/go-gost/gost)。
-- 本仓库整体以 **GPL-3.0** 发布，保留上游的 `LICENSE-APACHE` 与 `NOTICE`。再分发时请一并保留。
+- 本项目分叉自 [FLVX](https://github.com/Sagit-chu/flvx)（GPL-3.0），FLVX 又源于 [flux-panel](https://github.com/bqlpfy/flux-panel)（Apache-2.0）；`go-gost/` 分叉自 [go-gost/gost](https://github.com/go-gost/gost) 与 [go-gost/x](https://github.com/go-gost/x)（MIT，原文见 [go-gost/LICENSE](go-gost/LICENSE)）。
+- 本仓库整体以 **GPL-3.0** 发布，保留上游的 `LICENSE-APACHE`、`go-gost/LICENSE` 与 `NOTICE`。再分发时请一并保留。
 
 ## 免责声明
 

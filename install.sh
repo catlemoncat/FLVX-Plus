@@ -27,26 +27,43 @@ if [ -z "${BASH_VERSION:-}" ]; then
   exit 1
 fi
 
+# 管道中任一命令失败即视为失败；脚本其余部分依赖显式的返回值检查而不是 set -e。
+set -o pipefail
+
 # GitHub repo used for release downloads
 REPO="${REPO:-catlemoncat/FLVX-Plus}"
 
 # 固定版本号（Release 构建时自动填充，留空则获取最新版）
 PINNED_VERSION=""
 
-# 获取系统架构
+# 获取系统架构：只发布 amd64 / arm64 两种二进制，其他架构必须明确报错而不是装错文件。
 get_architecture() {
-    ARCH=$(uname -m)
-    case $ARCH in
-        x86_64)
+    local machine
+    machine=$(uname -m)
+    case $machine in
+        x86_64|amd64)
             echo "amd64"
             ;;
         aarch64|arm64)
             echo "arm64"
             ;;
         *)
-            echo "amd64"  # 默认使用 amd64
+            echo "❌ 不支持的系统架构: $machine（仅支持 x86_64/amd64 与 aarch64/arm64）" >&2
+            return 1
             ;;
     esac
+}
+
+require_root() {
+  if [[ ${EUID:-$(id -u)} -ne 0 ]]; then
+    echo "❌ 请以 root 运行此脚本（安装目录、服务管理器都需要 root 权限）。" >&2
+    return 1
+  fi
+}
+
+# 标准输入是否为终端；非交互运行（面板下发、CI、管道）时不得弹出任何提示阻塞等待。
+stdin_is_tty() {
+  [[ -t 0 ]]
 }
 
 # 安装目录
@@ -137,6 +154,12 @@ ask_proxy_config() {
     return
   fi
 
+  # 非交互运行（面板下发命令、CI、输入被重定向）时不询问，默认直连 GitHub。
+  if ! stdin_is_tty; then
+    PROXY_ENABLED="false"
+    return
+  fi
+
   echo ""
   echo "==============================================="
   echo "           GitHub 加速配置（可选）"
@@ -172,6 +195,7 @@ resolve_latest_release_tag() {
   latest_url="https://github.com/${REPO}/releases/latest"
   api_url="https://api.github.com/repos/${REPO}/releases/latest"
 
+  # releases/latest 页面可以走前缀代理（gh-proxy 白名单内）
   effective_url=$(curl -fsSL -o /dev/null -w '%{url_effective}' -L "$(maybe_proxy_url "$latest_url")" 2>/dev/null || true)
   tag="${effective_url##*/}"
   if [[ -n "$tag" && "$tag" != "latest" ]]; then
@@ -179,7 +203,8 @@ resolve_latest_release_tag() {
     return 0
   fi
 
-  api_tag=$(curl -fsSL "$(maybe_proxy_url "$api_url")" 2>/dev/null | grep -m1 '"tag_name"' | sed -E 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/' || true)
+  # api.github.com 不在前缀代理（gh-proxy）的白名单内，必须直连
+  api_tag=$(curl -fsSL "$api_url" 2>/dev/null | grep -m1 '"tag_name"' | sed -E 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/' || true)
   if [[ -n "$api_tag" ]]; then
     echo "$api_tag"
     return 0
@@ -221,32 +246,50 @@ resolve_version() {
   return 1
 }
 
-# 构建下载地址
+# 构建（未经代理的）下载地址
 build_download_url() {
-    local ARCH=$(get_architecture)
+    local ARCH
+    ARCH=$(get_architecture) || return 1
     if [[ -n "$DOWNLOAD_BASE_URL" ]]; then
         echo "${DOWNLOAD_BASE_URL%/}/gost-${ARCH}"
         return
     fi
-    echo "https://github.com/${REPO}/releases/download/${RESOLVED_VERSION}/gost-${ARCH}"
+    echo "https://github.com/${REPO}/releases/download/${RESOLVED_VERSION:-}/gost-${ARCH}"
 }
 
-# 校验下载的二进制：优先 CHECKSUM_URL，其次 <DOWNLOAD_URL>.sha256。
-# 面板自托管模式下校验文件缺失或不匹配即中止；GitHub 模式下缺少校验文件只告警（旧版本未发布 .sha256）。
+# 校验文件地址：显式 CHECKSUM_URL 优先。GitHub 模式下校验文件固定直连 github.com
+# （根据 REPO/版本/架构重新拼接，绝不经过 PROXY_URL）：加速站只能替我们传二进制，不能替我们决定校验值。
+# 面板自托管模式与外部直接指定 DOWNLOAD_URL 时沿用 <DOWNLOAD_URL>.sha256。
+resolve_checksum_url() {
+  if [[ -n "$CHECKSUM_URL" ]]; then
+    echo "$CHECKSUM_URL"
+    return 0
+  fi
+  if [[ -z "$DOWNLOAD_BASE_URL" && -n "${RESOLVED_VERSION:-}" ]]; then
+    local direct
+    direct=$(build_download_url) || return 1
+    echo "${direct}.sha256"
+    return 0
+  fi
+  echo "${DOWNLOAD_URL}.sha256"
+}
+
+# 校验下载的二进制。无论面板自托管还是 GitHub 模式，校验文件缺失、格式无效或不匹配都立即中止：
+# 没有校验值就不安装。
 verify_downloaded_binary() {
   local file="$1"
-  local checksum_url="${CHECKSUM_URL:-${DOWNLOAD_URL}.sha256}"
-  local record expected actual
+  local checksum_url record expected actual
+
+  checksum_url=$(resolve_checksum_url) || { rm -f "$file"; return 1; }
 
   record=$(curl -fsSL "$checksum_url" 2>/dev/null | head -n1 | tr -d '\r' || true)
   if [[ -z "$record" ]]; then
-    if [[ -n "$DOWNLOAD_BASE_URL" ]]; then
-      echo "❌ 无法获取校验文件: $checksum_url" >&2
-      rm -f "$file"
-      return 1
+    echo "❌ 无法获取校验文件: $checksum_url" >&2
+    if [[ -z "$DOWNLOAD_BASE_URL" ]]; then
+      echo "   GitHub 模式下校验文件直接从 github.com 获取；请确认该版本已发布 gost-<arch>.sha256，或改用面板自托管分发。" >&2
     fi
-    echo "⚠️ 未找到校验文件 ($checksum_url)，跳过完整性校验"
-    return 0
+    rm -f "$file"
+    return 1
   fi
 
   expected="${record:0:64}"
@@ -282,7 +325,9 @@ ensure_download_url_initialized() {
   fi
 
   RESOLVED_VERSION=$(resolve_version) || return 1
-  DOWNLOAD_URL=$(maybe_proxy_url "$(build_download_url)")
+  local direct_url
+  direct_url=$(build_download_url) || return 1
+  DOWNLOAD_URL=$(maybe_proxy_url "$direct_url")
 }
 
 
@@ -410,8 +455,11 @@ json_escape() {
   printf '%s' "$value"
 }
 
+# config.json 含节点密钥：先以 0600 创建空文件再写入内容，避免内容曾以默认权限落盘。
 write_flux_agent_config() {
   local path="$1"
+  ( umask 077 && : > "$path" ) || return 1
+  chmod 600 "$path" || return 1
   printf '{\n  "addr": "%s",\n  "secret": "%s"\n}\n' \
     "$(json_escape "$SERVER_ADDR")" \
     "$(json_escape "$SECRET")" > "$path"
@@ -493,8 +541,9 @@ write_flux_agent_service() {
 
   case "$SERVICE_MANAGER" in
     systemd)
-      mkdir -p "$(dirname "$FLUX_AGENT_SYSTEMD_SERVICE_FILE")"
-      cat > "$FLUX_AGENT_SYSTEMD_SERVICE_FILE" <<EOF
+      mkdir -p "$(dirname "$FLUX_AGENT_SYSTEMD_SERVICE_FILE")" || return 1
+      # 日志进 journal（journalctl -u flux_agent），排障时才有东西可看
+      cat > "$FLUX_AGENT_SYSTEMD_SERVICE_FILE" <<EOF || return 1
 [Unit]
 Description=Flux_agent Proxy Service
 After=network.target
@@ -504,32 +553,35 @@ WorkingDirectory=$INSTALL_DIR
 ExecStart=$INSTALL_DIR/flux_agent
 Environment=GODEBUG=disablethp=1
 Restart=on-failure
-StandardOutput=null
-StandardError=null
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
 
 [Install]
 WantedBy=multi-user.target
 EOF
       ;;
     openrc)
-      mkdir -p "$(dirname "$FLUX_AGENT_OPENRC_SERVICE_FILE")"
-      cat > "$FLUX_AGENT_OPENRC_SERVICE_FILE" <<EOF
+      mkdir -p "$(dirname "$FLUX_AGENT_OPENRC_SERVICE_FILE")" || return 1
+      # supervise-daemon 负责守护与崩溃重启（respawn_max=0 表示不限次数），日志落到 /var/log/flux_agent.log
+      cat > "$FLUX_AGENT_OPENRC_SERVICE_FILE" <<EOF || return 1
 #!/sbin/openrc-run
 
 name="flux_agent"
 description="Flux_agent Proxy Service"
+supervisor=supervise-daemon
 command="$INSTALL_DIR/flux_agent"
 directory="$INSTALL_DIR"
-command_background="yes"
-pidfile="/run/\${RC_SVCNAME}.pid"
-output_log="/dev/null"
-error_log="/dev/null"
+respawn_delay=5
+respawn_max=0
+output_log="/var/log/flux_agent.log"
+error_log="/var/log/flux_agent.log"
 
 depend() {
   need net
 }
 EOF
-      chmod +x "$FLUX_AGENT_OPENRC_SERVICE_FILE"
+      chmod +x "$FLUX_AGENT_OPENRC_SERVICE_FILE" || return 1
       ;;
   esac
 }
@@ -539,13 +591,13 @@ enable_and_start_flux_agent_service() {
 
   case "$SERVICE_MANAGER" in
     systemd)
-      systemctl daemon-reload
-      systemctl enable flux_agent
-      systemctl start flux_agent
+      systemctl daemon-reload || return 1
+      systemctl enable flux_agent || return 1
+      systemctl start flux_agent || return 1
       ;;
     openrc)
-      rc-update add flux_agent default
-      rc-service flux_agent start
+      rc-update add flux_agent default || return 1
+      rc-service flux_agent start || return 1
       ;;
   esac
 }
@@ -693,22 +745,89 @@ while getopts "a:s:" opt; do
   esac
 done
 
+current_service_file() {
+  case "$SERVICE_MANAGER" in
+    systemd) echo "$FLUX_AGENT_SYSTEMD_SERVICE_FILE" ;;
+    openrc) echo "$FLUX_AGENT_OPENRC_SERVICE_FILE" ;;
+  esac
+}
+
+# 安装/重装前把现有二进制、config.json 与服务文件备份到 $INSTALL_DIR/.install-backup，
+# 新服务起不来时由 rollback_install 整体恢复。
+backup_existing_install() {
+  local backup_dir="$1" service_file
+  rm -rf "$backup_dir"
+  mkdir -p "$backup_dir" || { echo "❌ 无法创建备份目录: $backup_dir" >&2; return 1; }
+  chmod 700 "$backup_dir" 2>/dev/null || true
+  if [[ -f "$INSTALL_DIR/flux_agent" ]]; then
+    cp -p "$INSTALL_DIR/flux_agent" "$backup_dir/flux_agent" || { echo "❌ 备份现有 flux_agent 失败" >&2; return 1; }
+  fi
+  if [[ -f "$INSTALL_DIR/config.json" ]]; then
+    cp -p "$INSTALL_DIR/config.json" "$backup_dir/config.json" || { echo "❌ 备份现有 config.json 失败" >&2; return 1; }
+  fi
+  service_file=$(current_service_file)
+  if [[ -n "$service_file" && -f "$service_file" ]]; then
+    cp -p "$service_file" "$backup_dir/service" || { echo "❌ 备份现有服务文件失败" >&2; return 1; }
+  fi
+}
+
+# 恢复 backup_existing_install 的备份并重新拉起旧服务；无论成功与否都返回 1 让调用方以失败退出。
+rollback_install() {
+  local backup_dir="$1" had_service="$2" service_file
+  echo "↩️ 正在恢复安装前的 Agent..." >&2
+  stop_flux_agent_service || true
+
+  if [[ -f "$backup_dir/flux_agent" ]]; then
+    mv -f "$backup_dir/flux_agent" "$INSTALL_DIR/flux_agent" && chmod +x "$INSTALL_DIR/flux_agent" \
+      || echo "❌ 恢复旧 flux_agent 失败，备份仍在 $backup_dir" >&2
+  else
+    rm -f "$INSTALL_DIR/flux_agent"
+  fi
+  if [[ -f "$backup_dir/config.json" ]]; then
+    mv -f "$backup_dir/config.json" "$INSTALL_DIR/config.json" && chmod 600 "$INSTALL_DIR/config.json" \
+      || echo "❌ 恢复旧 config.json 失败，备份仍在 $backup_dir" >&2
+  fi
+  service_file=$(current_service_file)
+  if [[ -f "$backup_dir/service" && -n "$service_file" ]]; then
+    mv -f "$backup_dir/service" "$service_file" || echo "❌ 恢复旧服务文件失败" >&2
+    if [[ "$SERVICE_MANAGER" == "openrc" ]]; then
+      chmod +x "$service_file" 2>/dev/null || true
+    else
+      systemctl daemon-reload 2>/dev/null || true
+    fi
+  fi
+  rmdir "$backup_dir" 2>/dev/null || true
+
+  if [[ "$had_service" == "1" && -f "$INSTALL_DIR/flux_agent" ]]; then
+    enable_and_start_flux_agent_service || true
+    if wait_flux_agent_active; then
+      echo "↩️ 已回滚到安装前的版本并恢复运行。" >&2
+    else
+      echo "❌ 回滚后服务仍未运行，请检查：" >&2
+      flux_agent_service_status_hint
+    fi
+  fi
+  return 1
+}
+
 # 安装功能
 install_flux_agent() {
   echo "🚀 开始安装 flux_agent..."
 
   ask_proxy_config
-  ensure_download_url_initialized || exit 1
+  ensure_download_url_initialized || return 1
 
   get_config_params
 
   # 检查并安装 tcpkill
   check_and_install_tcpkill
-  ensure_service_manager || exit 1
+  ensure_service_manager || return 1
 
-  mkdir -p "$INSTALL_DIR"
+  mkdir -p "$INSTALL_DIR" || { echo "❌ 无法创建安装目录: $INSTALL_DIR" >&2; return 1; }
 
   local tmp_binary="$INSTALL_DIR/flux_agent.new"
+  local backup_dir="$INSTALL_DIR/.install-backup"
+  local had_service=0
 
   # 先下载并校验，再停旧服务：下载失败或校验不通过时（面板暂时不可达、产物未发布），
   # 原有 Agent 必须继续运行，否则节点会就此离线。
@@ -716,14 +835,18 @@ install_flux_agent() {
   rm -f "$tmp_binary"
   if ! curl -fL "$DOWNLOAD_URL" -o "$tmp_binary" || [[ ! -s "$tmp_binary" ]]; then
     rm -f "$tmp_binary"
-    echo "❌ 下载失败，请检查网络或下载链接。"
-    exit 1
+    echo "❌ 下载失败，请检查网络或下载链接。" >&2
+    return 1
   fi
-  verify_downloaded_binary "$tmp_binary" || exit 1
-  smoke_test_binary "$tmp_binary" || exit 1
+  verify_downloaded_binary "$tmp_binary" || return 1
+  smoke_test_binary "$tmp_binary" || return 1
+
+  # 备份现有安装（二进制、配置、服务文件），之后任何一步失败都整体回滚
+  backup_existing_install "$backup_dir" || { rm -f "$tmp_binary"; return 1; }
 
   # 停止并禁用已有服务
   if flux_agent_service_exists; then
+    had_service=1
     echo "🔍 检测到已存在的flux_agent服务"
     stop_flux_agent_service
     echo "🛑 停止服务"
@@ -732,11 +855,12 @@ install_flux_agent() {
   fi
 
   cleanup_legacy_gost_installation
-  if [[ -f "$INSTALL_DIR/flux_agent" ]]; then
-    mv -f "$INSTALL_DIR/flux_agent" "$INSTALL_DIR/flux_agent.old"
+  if ! mv -f "$tmp_binary" "$INSTALL_DIR/flux_agent" || ! chmod +x "$INSTALL_DIR/flux_agent"; then
+    echo "❌ 安装 flux_agent 二进制失败" >&2
+    rm -f "$tmp_binary"
+    rollback_install "$backup_dir" "$had_service"
+    return 1
   fi
-  mv "$tmp_binary" "$INSTALL_DIR/flux_agent"
-  chmod +x "$INSTALL_DIR/flux_agent"
   echo "✅ 下载完成"
 
   # 打印版本
@@ -745,7 +869,11 @@ install_flux_agent() {
   # 写入 config.json (安装时总是创建新的)
   CONFIG_FILE="$INSTALL_DIR/config.json"
   echo "📄 创建新配置: config.json"
-  write_flux_agent_config "$CONFIG_FILE"
+  if ! write_flux_agent_config "$CONFIG_FILE"; then
+    echo "❌ 写入 $CONFIG_FILE 失败" >&2
+    rollback_install "$backup_dir" "$had_service"
+    return 1
+  fi
 
   # 写入 gost.json
   GOST_CONFIG="$INSTALL_DIR/gost.json"
@@ -753,30 +881,40 @@ install_flux_agent() {
     echo "⏭️ 跳过配置文件: gost.json (已存在)"
   else
     echo "📄 创建新配置: gost.json"
-    cat > "$GOST_CONFIG" <<EOF
-{}
-EOF
+    if ! ( umask 077 && printf '{}\n' > "$GOST_CONFIG" ); then
+      echo "❌ 写入 $GOST_CONFIG 失败" >&2
+      rollback_install "$backup_dir" "$had_service"
+      return 1
+    fi
   fi
 
   # 加强权限
-  chmod 600 "$INSTALL_DIR"/*.json
+  chmod 600 "$INSTALL_DIR"/*.json || { echo "❌ 设置配置文件权限失败" >&2; rollback_install "$backup_dir" "$had_service"; return 1; }
 
   # 创建 systemd 或 OpenRC 服务
-  write_flux_agent_service
+  if ! write_flux_agent_service; then
+    echo "❌ 写入服务文件失败" >&2
+    rollback_install "$backup_dir" "$had_service"
+    return 1
+  fi
 
-  # 启动服务
-  enable_and_start_flux_agent_service
+  # 启动服务（命令本身失败也继续做状态检查，由状态检查决定是否回滚）
+  enable_and_start_flux_agent_service || echo "⚠️ 启用/启动服务的命令返回失败，正在确认服务状态..." >&2
 
   # 检查状态
   echo "🔄 检查服务状态..."
-  if flux_agent_service_is_active; then
+  if wait_flux_agent_active; then
+    rm -rf "$backup_dir"
     echo "✅ 安装完成，flux_agent服务已启动并设置为开机启动。"
     echo "📁 配置目录: $INSTALL_DIR"
     echo "🔧 服务状态: $(flux_agent_service_status)"
-  else
-    echo "❌ flux_agent服务启动失败，请执行以下命令查看状态："
-    flux_agent_service_status_hint
+    return 0
   fi
+
+  echo "❌ flux_agent 服务启动失败。请执行以下命令查看原因：" >&2
+  flux_agent_service_status_hint >&2
+  rollback_install "$backup_dir" "$had_service"
+  return 1
 }
 
 # 更新功能
@@ -817,10 +955,22 @@ update_flux_agent() {
 
   # 替换文件，保留旧版本用于回滚
   if [[ -f "$INSTALL_DIR/flux_agent" ]]; then
-    mv -f "$INSTALL_DIR/flux_agent" "$INSTALL_DIR/flux_agent.old"
+    if ! mv -f "$INSTALL_DIR/flux_agent" "$INSTALL_DIR/flux_agent.old"; then
+      echo "❌ 无法备份旧版本 flux_agent，已放弃更新。" >&2
+      rm -f "$INSTALL_DIR/flux_agent.new"
+      start_flux_agent_service || true
+      return 1
+    fi
   fi
-  mv "$INSTALL_DIR/flux_agent.new" "$INSTALL_DIR/flux_agent"
-  chmod +x "$INSTALL_DIR/flux_agent"
+  if ! mv "$INSTALL_DIR/flux_agent.new" "$INSTALL_DIR/flux_agent" || ! chmod +x "$INSTALL_DIR/flux_agent"; then
+    echo "❌ 替换 flux_agent 失败，正在恢复旧版本..." >&2
+    rm -f "$INSTALL_DIR/flux_agent.new"
+    if [[ -f "$INSTALL_DIR/flux_agent.old" ]]; then
+      mv -f "$INSTALL_DIR/flux_agent.old" "$INSTALL_DIR/flux_agent" && chmod +x "$INSTALL_DIR/flux_agent"
+    fi
+    start_flux_agent_service || true
+    return 1
+  fi
 
   # 打印版本
   echo "🔎 新版本：$("$INSTALL_DIR/flux_agent" -V 2>/dev/null || echo 未知)"
@@ -833,8 +983,8 @@ update_flux_agent() {
     echo "❌ 新版本启动失败，正在回滚到旧版本..." >&2
     if [[ -f "$INSTALL_DIR/flux_agent.old" ]]; then
       stop_flux_agent_service || true
-      mv -f "$INSTALL_DIR/flux_agent.old" "$INSTALL_DIR/flux_agent"
-      chmod +x "$INSTALL_DIR/flux_agent"
+      mv -f "$INSTALL_DIR/flux_agent.old" "$INSTALL_DIR/flux_agent" || echo "❌ 恢复旧版本文件失败" >&2
+      chmod +x "$INSTALL_DIR/flux_agent" || true
       start_flux_agent_service || true
       if wait_flux_agent_active; then
         echo "↩️ 已回滚到旧版本并恢复运行。" >&2
@@ -854,7 +1004,7 @@ uninstall_flux_agent() {
   echo "🗑️ 开始卸载 flux_agent..."
   ensure_service_manager || return 1
   
-  read -p "确认卸载 flux_agent 吗？此操作将删除所有相关文件 (y/N): " confirm
+  read -r -p "确认卸载 flux_agent 吗？此操作将删除所有相关文件 (y/N): " confirm || confirm=""
   if [[ "$confirm" != "y" && "$confirm" != "Y" ]]; then
     echo "❌ 取消卸载"
     return 0
@@ -882,35 +1032,47 @@ uninstall_flux_agent() {
   echo "✅ 卸载完成"
 }
 
-# 主逻辑
-main() {
-  # 如果提供了命令行参数，直接执行安装
-  if [[ -n "$SERVER_ADDR" && -n "$SECRET" ]]; then
-    install_flux_agent
+# 操作成功才删除脚本并以 0 退出；失败时保留脚本便于重试，并把非零退出码传给调用方（面板/CI 据此判断结果）。
+finish() {
+  local rc="$1"
+  if [[ "$rc" -eq 0 ]]; then
     delete_self
     exit 0
+  fi
+  echo "❌ 操作失败（退出码 $rc），脚本已保留以便排查后重试。" >&2
+  exit "$rc"
+}
+
+# 主逻辑
+main() {
+  # 安装、更新、卸载都要写系统目录并操作服务管理器，统一要求 root
+  require_root || exit 1
+
+  # 如果提供了命令行参数，直接执行安装
+  if [[ -n "$SERVER_ADDR" && -n "$SECRET" ]]; then
+    local rc=0
+    install_flux_agent || rc=$?
+    finish "$rc"
   fi
 
   # 显示交互式菜单
   while true; do
     show_menu
-    read -p "请输入选项 (1-4): " choice
-    
+    read -r -p "请输入选项 (1-4): " choice || { echo ""; echo "👋 退出脚本"; exit 0; }
+
+    local rc=0
     case $choice in
       1)
-        install_flux_agent
-        delete_self
-        exit 0
+        install_flux_agent || rc=$?
+        finish "$rc"
         ;;
       2)
-        update_flux_agent
-        delete_self
-        exit 0
+        update_flux_agent || rc=$?
+        finish "$rc"
         ;;
       3)
-        uninstall_flux_agent
-        delete_self
-        exit 0
+        uninstall_flux_agent || rc=$?
+        finish "$rc"
         ;;
       4)
         echo "👋 退出脚本"

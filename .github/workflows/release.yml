@@ -1,42 +1,107 @@
 name: Release
 
-# 推送 v* 标签时：构建两种架构的 Agent、生成校验文件、把 install.sh / panel_install.sh /
-# compose 文件一并发布到 GitHub Release，并把面板镜像推送到 ghcr.io/<owner>/flvx-plus-*。
-# 节点默认仍由面板自托管分发；Release 资产用于 FLVX_PLUS_AGENT_DIR 留空时的 GitHub 分发和面板一键升级。
+# 推送 v* 标签时：先跑后端 / Agent / 前端的构建与测试，再构建两种架构的 Agent、生成校验文件，
+# 把 install.sh / panel_install.sh / compose 文件及各自的 .sha256 一并发布到 GitHub Release，
+# 并把面板镜像推送到 ghcr.io/<owner>/flvx-plus-*。
+# 节点默认仍由面板自托管分发；Release 资产用于 FLVX_PLUS_AGENT_DIR 留空时的 GitHub 分发和面板一键升级
+# （面板自升级会直接从 github.com 下载 docker-compose-v4/v6.yml.sha256 校验 compose 文件）。
 on:
   push:
     tags: ['v*', '[0-9]+.[0-9]+.[0-9]+*']
   workflow_dispatch:
     inputs:
       version:
-        description: '版本号（留空则使用触发时的标签）'
+        description: '版本号（留空则使用触发时的标签；在分支上手动触发时必须填写，形如 v1.2.3 或 v1.2.3-rc1）'
         required: false
 
-permissions:
-  contents: write
-  packages: write
+# 默认不授予任何权限，每个 job 只申请自己需要的
+permissions: {}
 
 env:
   REGISTRY: ghcr.io
+  # 不在 run 脚本里直接插值 github.event.inputs.*，统一通过环境变量读取
+  INPUT_VERSION: ${{ github.event.inputs.version }}
 
 jobs:
-  agent:
-    name: Build agent binaries
+  version:
+    name: Resolve and validate version
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      prerelease: ${{ steps.ver.outputs.prerelease }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - name: Resolve version
+        id: ver
+        run: |
+          v="$INPUT_VERSION"
+          [ -n "$v" ] || v="$GITHUB_REF_NAME"
+          # 分支名（如 main）不是版本号：没有这一步，空 version 的手动触发会发布名为 "main" 的 Release
+          if ! printf '%s' "$v" | grep -Eq '^v?[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$'; then
+            echo "::error::版本号 '$v' 不合法（需形如 v1.2.3 / 1.2.3 / v1.2.3-rc1）。在分支上手动触发时必须填写 version。"
+            exit 1
+          fi
+          prerelease=false
+          case "$v" in *-*) prerelease=true ;; esac
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+          echo "version=$v prerelease=$prerelease"
+
+  test:
+    name: Test backend, agent and frontend
+    needs: version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: 'go-backend/go.mod'
+          cache-dependency-path: |
+            go-backend/go.sum
+            go-gost/go.sum
+            go-gost/x/go.sum
+      - name: Backend tests
+        working-directory: go-backend
+        run: go test ./... -count=1
+      - name: Agent build and tests
+        working-directory: go-gost
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          go build ./...
+          go test ./... -count=1
+          (cd x && go build ./... && go test ./... -count=1)
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: '.node-version'
+      - name: Frontend build
+        working-directory: vite-frontend
+        run: |
+          npm install -g pnpm@10.28.1
+          pnpm install --frozen-lockfile
+          pnpm run build
+      - name: Installer script regression tests
+        run: bash test-install-scripts-proxy.sh
+
+  agent:
+    name: Build agent binaries and release assets
+    needs: [version, test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: 'go-gost/go.mod'
           cache-dependency-path: |
             go-gost/go.sum
             go-gost/x/go.sum
-      - name: Resolve version
-        id: ver
-        run: |
-          v="${{ github.event.inputs.version }}"
-          [ -n "$v" ] || v="${GITHUB_REF_NAME}"
-          echo "version=$v" >> "$GITHUB_OUTPUT"
       - name: Build linux/amd64 and linux/arm64
         working-directory: go-gost
         env:
@@ -45,74 +110,102 @@ jobs:
         run: |
           mkdir -p ../dist-agent
           for arch in amd64 arm64; do
-            GOARCH=$arch go build -trimpath -ldflags="-s -w -X main.version=${{ steps.ver.outputs.version }}" -o "../dist-agent/gost-$arch" .
+            GOARCH=$arch go build -trimpath -ldflags="-s -w -X main.version=$VERSION" -o "../dist-agent/gost-$arch" .
             (cd ../dist-agent && sha256sum "gost-$arch" > "gost-$arch.sha256")
           done
-          cp ../install.sh ../panel_install.sh ../docker-compose-v4.yml ../docker-compose-v6.yml ../dist-agent/
-          printf '%s\n' "${{ steps.ver.outputs.version }}" > ../dist-agent/VERSION
+      - name: Collect scripts, compose files and checksums
+        run: |
+          cp install.sh panel_install.sh docker-compose-v4.yml docker-compose-v6.yml dist-agent/
+          printf '%s\n' "$VERSION" > dist-agent/VERSION
           # 固定安装脚本默认版本，节点直接从 Release 安装时无需再查询 API
-          sed -i "s|^PINNED_VERSION=\"\"|PINNED_VERSION=\"${{ steps.ver.outputs.version }}\"|" ../dist-agent/install.sh
-          ls -la ../dist-agent
-      - uses: actions/upload-artifact@v4
+          sed -i "s|^PINNED_VERSION=\"\"|PINNED_VERSION=\"$VERSION\"|" dist-agent/install.sh
+          grep -q "^PINNED_VERSION=\"$VERSION\"" dist-agent/install.sh
+          # 每个脚本 / compose 文件各自发布一份 sha256sum 格式的校验文件（<hex>  <文件名>），
+          # 面板自升级与手动部署都直接从 github.com 取这些校验值
+          (cd dist-agent && for f in install.sh panel_install.sh docker-compose-v4.yml docker-compose-v6.yml; do
+            sha256sum "$f" > "$f.sha256"
+          done)
+          (cd dist-agent && sha256sum -c ./*.sha256)
+          ls -la dist-agent
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-assets
           path: dist-agent/*
+          if-no-files-found: error
 
   images:
     name: Build and push panel images
+    needs: [version, test]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      PRERELEASE: ${{ needs.version.outputs.prerelease }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Resolve names
+      - name: Resolve image tags
         id: names
+        env:
+          OWNER: ${{ github.repository_owner }}
         run: |
-          owner="$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')"
-          v="${{ github.event.inputs.version }}"; [ -n "$v" ] || v="${GITHUB_REF_NAME}"
-          echo "owner=$owner" >> "$GITHUB_OUTPUT"
-          echo "version=$v" >> "$GITHUB_OUTPUT"
+          owner="$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')"
+          backend="$REGISTRY/$owner/flvx-plus-backend"
+          frontend="$REGISTRY/$owner/flvx-plus-frontend"
+          backend_tags="$backend:$VERSION"
+          frontend_tags="$frontend:$VERSION"
+          # 预发布版本（带 -rc/-beta 等后缀）不得覆盖 :latest
+          if [ "$PRERELEASE" != "true" ]; then
+            backend_tags="$backend_tags,$backend:latest"
+            frontend_tags="$frontend_tags,$frontend:latest"
+          fi
+          echo "backend_tags=$backend_tags" >> "$GITHUB_OUTPUT"
+          echo "frontend_tags=$frontend_tags" >> "$GITHUB_OUTPUT"
+          echo "backend=$backend_tags"; echo "frontend=$frontend_tags"
       - name: Backend image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: go-backend
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: |
-            ${{ env.REGISTRY }}/${{ steps.names.outputs.owner }}/flvx-plus-backend:${{ steps.names.outputs.version }}
-            ${{ env.REGISTRY }}/${{ steps.names.outputs.owner }}/flvx-plus-backend:latest
+          tags: ${{ steps.names.outputs.backend_tags }}
       - name: Frontend image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: vite-frontend
           platforms: linux/amd64,linux/arm64
           push: true
           build-args: |
+            VITE_APP_VERSION=${{ needs.version.outputs.version }}
             VITE_GITHUB_REPO=https://github.com/${{ github.repository }}
-          tags: |
-            ${{ env.REGISTRY }}/${{ steps.names.outputs.owner }}/flvx-plus-frontend:${{ steps.names.outputs.version }}
-            ${{ env.REGISTRY }}/${{ steps.names.outputs.owner }}/flvx-plus-frontend:latest
+          tags: ${{ steps.names.outputs.frontend_tags }}
 
   release:
     name: Publish GitHub Release
-    needs: [agent, images]
+    needs: [version, agent, images]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: release-assets
           path: assets
       - name: Create release and upload assets
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
-          tag_name: ${{ github.event.inputs.version || github.ref_name }}
+          tag_name: ${{ needs.version.outputs.version }}
           generate_release_notes: true
-          prerelease: ${{ contains(github.ref_name, 'beta') || contains(github.ref_name, 'rc') || contains(github.ref_name, 'alpha') }}
+          prerelease: ${{ needs.version.outputs.prerelease == 'true' }}
+          fail_on_unmatched_files: true
           files: |
             assets/gost-amd64
             assets/gost-amd64.sha256
@@ -120,6 +213,10 @@ jobs:
             assets/gost-arm64.sha256
             assets/VERSION
             assets/install.sh
+            assets/install.sh.sha256
             assets/panel_install.sh
+            assets/panel_install.sh.sha256
             assets/docker-compose-v4.yml
+            assets/docker-compose-v4.yml.sha256
             assets/docker-compose-v6.yml
+            assets/docker-compose-v6.yml.sha256

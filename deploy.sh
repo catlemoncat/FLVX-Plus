@@ -41,7 +41,21 @@ need_docker() {
   fi
 }
 
-compose() { "${COMPOSE[@]}" --env-file "$ENV_FILE" "$@"; }
+# 前端镜像的构建参数：VITE_APP_VERSION 取 .env 的 FLVX_VERSION，其次 git describe，再次 dev。
+# 作为环境变量导出给 docker compose，由 docker-compose.yml 的 build.args 读取。
+export_frontend_build_args() {
+  local ver
+  ver="$(get_env FLVX_VERSION)"
+  if [ -z "$ver" ] && [ -d .git ] && command -v git >/dev/null 2>&1; then
+    ver="$(git describe --tags --always 2>/dev/null || true)"
+  fi
+  export VITE_APP_VERSION="${ver:-dev}"
+  local repo
+  repo="$(get_env FLVX_GITHUB_REPO)"; repo="${repo:-catlemoncat/FLVX-Plus}"; repo="${repo#https://github.com/}"
+  export VITE_GITHUB_REPO="${VITE_GITHUB_REPO:-https://github.com/$repo}"
+}
+
+compose() { export_frontend_build_args; "${COMPOSE[@]}" --env-file "$ENV_FILE" "$@"; }
 
 # ---------------------------------------------------------------- .env 与密钥
 
@@ -266,12 +280,17 @@ cmd_restore() {
   cmd_backup_inner || c_yellow "当前数据备份失败（可能是首次部署），继续恢复"
   compose stop backend >/dev/null 2>&1 || true
   docker volume create "$DATA_VOLUME" >/dev/null
-  # 解压到临时目录成功后再替换，解压失败时现有数据保持不变
+  # 第一步：只解压到临时目录并检查，失败时现有数据完全不动
   docker run --rm --network none -v "$DATA_VOLUME":/data -v "$dir":/backup:ro --entrypoint sh "$BACKEND_IMAGE" \
-    -ec "rm -rf /data/.restore && mkdir /data/.restore && tar xzf /backup/$file_name -C /data/.restore && test -s /data/.restore/gost.db \
-      && find /data -mindepth 1 -maxdepth 1 ! -name .restore -exec rm -rf {} + \
-      && mv /data/.restore/* /data/ 2>/dev/null; mv /data/.restore/.[!.]* /data/ 2>/dev/null; rmdir /data/.restore" \
-    || { compose up -d >/dev/null 2>&1 || true; die "恢复失败，现有数据未改动（已重新启动面板）"; }
+    -ec "rm -rf /data/.restore && mkdir /data/.restore && tar xzf /backup/$file_name -C /data/.restore && test -s /data/.restore/gost.db" \
+    || { compose up -d >/dev/null 2>&1 || true; die "备份解压失败，现有数据未改动（已重新启动面板）"; }
+  # 第二步：清空旧数据并搬入新数据。用 find … -exec mv 逐个移动（busybox 兼容），没有隐藏文件时也不会报错；
+  # 走到这一步后旧数据已被删除，若失败只能从 ./backups 里刚生成的备份恢复。
+  docker run --rm --network none -v "$DATA_VOLUME":/data --entrypoint sh "$BACKEND_IMAGE" \
+    -ec "find /data -mindepth 1 -maxdepth 1 ! -name .restore -exec rm -rf {} + \
+      && find /data/.restore -mindepth 1 -maxdepth 1 -exec mv {} /data/ \; \
+      && rmdir /data/.restore" \
+    || { compose up -d >/dev/null 2>&1 || true; die "恢复中途失败：旧数据已被清除，请用 ./backups 中更新前自动生成的备份重新执行 restore"; }
   compose up -d
   wait_healthy
   c_green "恢复完成"

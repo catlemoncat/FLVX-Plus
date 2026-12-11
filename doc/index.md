@@ -3,7 +3,7 @@
 **FLVX Plus** 是基于 [go-gost](https://github.com/go-gost/gost) 的流量转发管理面板，分叉自 FLVX 并重做了界面、部署和发布方式。
 
 - 仓库：<https://github.com/catlemoncat/FLVX-Plus>
-- 部署指南：[../DEPLOY.md](../DEPLOY.md)（Docker 一键部署、HTTPS、低内存、GitHub 加速）
+- 部署指南：[DEPLOY.md](https://github.com/catlemoncat/FLVX-Plus/blob/main/DEPLOY.md)（Docker 一键部署、HTTPS、低内存、GitHub 加速）
 - 使用指南：[usage.md](./usage.md)
 - PostgreSQL：[postgresql.md](./postgresql.md)
 - 常见问题：[faq.md](./faq.md)

@@ -51,6 +51,7 @@ test_install_script_asks_for_proxy_config() (
 
   PROXY_ENABLED=""
   PROXY_URL=""
+  stdin_is_tty() { return 0; }
 
   ask_proxy_config >/dev/null < <(printf 'y\nmirror.example.com/\n')
 
@@ -94,6 +95,7 @@ test_install_script_recomputes_download_url_after_prompt() (
   PROXY_ENABLED=""
   PROXY_URL=""
   DOWNLOAD_URL=""
+  stdin_is_tty() { return 0; }
 
   ask_proxy_config >/dev/null < <(printf 'n\n')
   ensure_download_url_initialized
@@ -133,6 +135,7 @@ EOF
   }
 
   check_and_install_tcpkill() { :; }
+  verify_downloaded_binary() { :; }
 
   systemctl() {
     return 0
@@ -211,7 +214,7 @@ EOF
   systemctl() { return 0; }
   curl() { return 0; }
 
-  ( install_flux_agent >/dev/null ) || rc="$?"
+  ( install_flux_agent >/dev/null 2>&1 ) || rc="$?"
 
   assert_equals "1" "$rc" "install_flux_agent should fail when the download artifact is missing"
   assert_equals "0" "$cleanup_called" "install_flux_agent should preserve legacy gost when download fails"
@@ -272,6 +275,7 @@ test_install_flux_agent_writes_json_safe_config() (
   get_config_params() { :; }
   check_and_install_tcpkill() { :; }
   cleanup_legacy_gost_installation() { :; }
+  verify_downloaded_binary() { :; }
   systemctl() { return 0; }
   curl() {
     local output=""
@@ -300,6 +304,8 @@ EOF
   assert_equals "$expected" "$actual" "install_flux_agent should JSON-escape config values"
   grep -Fqx 'Environment=GODEBUG=disablethp=1' "$FLUX_AGENT_SYSTEMD_SERVICE_FILE" || \
     fail "systemd service should disable transparent huge pages for the Go heap"
+  grep -Fqx 'StandardOutput=journal' "$FLUX_AGENT_SYSTEMD_SERVICE_FILE" || \
+    fail "systemd service should send agent output to the journal instead of /dev/null"
 )
 
 test_install_script_bootstraps_bash_for_alpine() (
@@ -334,6 +340,7 @@ test_install_flux_agent_uses_openrc() (
   get_config_params() { :; }
   check_and_install_tcpkill() { :; }
   cleanup_legacy_gost_installation() { :; }
+  verify_downloaded_binary() { :; }
   curl() {
     local output=""
     while [[ $# -gt 0 ]]; do
@@ -370,8 +377,12 @@ EOF
     fail "OpenRC service should use openrc-run"
   grep -Fq "command=\"$INSTALL_DIR/flux_agent\"" "$FLUX_AGENT_OPENRC_SERVICE_FILE" || \
     fail "OpenRC service should launch the installed flux_agent binary"
-  grep -Fq 'command_background="yes"' "$FLUX_AGENT_OPENRC_SERVICE_FILE" || \
-    fail "OpenRC service should run flux_agent in the background"
+  grep -Fq 'supervisor=supervise-daemon' "$FLUX_AGENT_OPENRC_SERVICE_FILE" || \
+    fail "OpenRC service should be supervised by supervise-daemon so crashes are restarted"
+  grep -Fq 'respawn_max=0' "$FLUX_AGENT_OPENRC_SERVICE_FILE" || \
+    fail "OpenRC service should respawn without limit"
+  grep -Fq 'output_log="/var/log/flux_agent.log"' "$FLUX_AGENT_OPENRC_SERVICE_FILE" || \
+    fail "OpenRC service should keep agent output in a log file instead of /dev/null"
   if command -v openrc-run >/dev/null 2>&1; then
     "$FLUX_AGENT_OPENRC_SERVICE_FILE" describe >/dev/null 2>&1
   fi
@@ -552,6 +563,200 @@ test_panel_install_script_is_valid_and_defaults_to_direct() (
   [[ "$FLVX_REPO" == *"catlemoncat/FLVX-Plus"* ]] || fail "panel_install.sh must clone this project"
 )
 
+test_get_architecture_rejects_unknown_arch() (
+  set -euo pipefail
+  load_script_without_main "$ROOT_DIR/install.sh"
+
+  uname() { echo "mips64"; }
+
+  local rc="0" out
+  out=$(get_architecture 2>&1) || rc="$?"
+  assert_equals "1" "$rc" "get_architecture must fail for unsupported architectures instead of defaulting to amd64"
+  [[ "$out" == *"amd64"* && "$out" == *"arm64"* ]] || fail "unsupported-architecture error should list the supported ones"
+
+  rc="0"
+  RESOLVED_VERSION="v-test"
+  build_download_url >/dev/null 2>&1 || rc="$?"
+  assert_equals "1" "$rc" "build_download_url must propagate the architecture failure"
+)
+
+test_checksum_url_is_direct_github_even_with_proxy() (
+  set -euo pipefail
+  load_script_without_main "$ROOT_DIR/install.sh"
+
+  DOWNLOAD_BASE_URL=""
+  CHECKSUM_URL=""
+  PROXY_ENABLED="true"
+  PROXY_URL="https://mirror.example.com"
+  RESOLVED_VERSION="v-test"
+  DOWNLOAD_URL=$(maybe_proxy_url "$(build_download_url)")
+
+  [[ "$DOWNLOAD_URL" == https://mirror.example.com/https://github.com/* ]] || fail "binary download should go through the proxy when enabled"
+  assert_equals \
+    "$(build_download_url).sha256" \
+    "$(resolve_checksum_url)" \
+    "GitHub-mode checksum must be fetched directly from github.com, never through PROXY_URL"
+
+  CHECKSUM_URL="https://example.com/custom.sha256"
+  assert_equals "https://example.com/custom.sha256" "$(resolve_checksum_url)" "explicit CHECKSUM_URL must win"
+
+  CHECKSUM_URL=""
+  DOWNLOAD_BASE_URL="http://panel.example.com/api/v1/public/agent"
+  DOWNLOAD_URL=$(build_download_url)
+  assert_equals "${DOWNLOAD_URL}.sha256" "$(resolve_checksum_url)" "panel mode keeps <DOWNLOAD_URL>.sha256"
+)
+
+test_verify_downloaded_binary_fails_without_checksum_in_github_mode() (
+  set -euo pipefail
+  load_script_without_main "$ROOT_DIR/install.sh"
+
+  DOWNLOAD_BASE_URL=""
+  CHECKSUM_URL=""
+  PROXY_ENABLED="false"
+  RESOLVED_VERSION="v-test"
+  DOWNLOAD_URL=$(build_download_url)
+
+  local file
+  file=$(mktemp)
+  echo "binary" > "$file"
+
+  curl() { return 22; }
+
+  local rc="0"
+  verify_downloaded_binary "$file" >/dev/null 2>&1 || rc="$?"
+  assert_equals "1" "$rc" "GitHub mode must abort when the checksum cannot be fetched"
+  [[ ! -e "$file" ]] || fail "verify_downloaded_binary should discard the unverified download"
+)
+
+test_verify_downloaded_binary_accepts_matching_checksum() (
+  set -euo pipefail
+  load_script_without_main "$ROOT_DIR/install.sh"
+
+  DOWNLOAD_BASE_URL=""
+  CHECKSUM_URL=""
+  PROXY_ENABLED="true"
+  PROXY_URL="https://mirror.example.com"
+  RESOLVED_VERSION="v-test"
+  DOWNLOAD_URL=$(maybe_proxy_url "$(build_download_url)")
+
+  local file
+  file=$(mktemp)
+  echo "binary" > "$file"
+
+  # curl runs inside $(...) so record the requested URL in a file, not a variable
+  local requested_file
+  requested_file=$(mktemp)
+  curl() {
+    printf '%s' "${*: -1}" > "$requested_file"
+    sha256sum "$file"
+  }
+
+  verify_downloaded_binary "$file" >/dev/null
+  [[ "$(cat "$requested_file")" == https://github.com/* ]] || fail "checksum must be requested directly from github.com (got: $(cat "$requested_file"))"
+  [[ -f "$file" ]] || fail "verified download must be kept"
+
+  curl() { echo "0000000000000000000000000000000000000000000000000000000000000000  gost-amd64"; }
+  local rc="0"
+  verify_downloaded_binary "$file" >/dev/null 2>&1 || rc="$?"
+  assert_equals "1" "$rc" "mismatching checksum must fail"
+  [[ ! -e "$file" ]] || fail "mismatching download must be removed"
+)
+
+test_ask_proxy_config_never_prompts_without_tty() (
+  set -euo pipefail
+  load_script_without_main "$ROOT_DIR/install.sh"
+
+  PROXY_ENABLED=""
+  PROXY_URL=""
+  stdin_is_tty() { return 1; }
+
+  # stdin has data a prompt would happily consume; a non-interactive run must not read it
+  ask_proxy_config >/dev/null < <(printf 'y\nmirror.example.com\n')
+
+  assert_equals "false" "$PROXY_ENABLED" "non-interactive runs must default to direct download"
+  assert_equals "" "$PROXY_URL" "non-interactive runs must not pick up a proxy from stdin"
+)
+
+test_install_flux_agent_rolls_back_when_new_service_fails() (
+  set -euo pipefail
+  load_script_without_main "$ROOT_DIR/install.sh"
+
+  SERVICE_MANAGER="systemd"
+  INSTALL_DIR=$(mktemp -d)
+  FLUX_AGENT_SYSTEMD_SERVICE_FILE="$INSTALL_DIR/flux_agent.service"
+  printf '#!/bin/bash\necho "old version"\n' > "$INSTALL_DIR/flux_agent"
+  chmod +x "$INSTALL_DIR/flux_agent"
+  printf '{"addr":"old.example.com","secret":"old-secret"}\n' > "$INSTALL_DIR/config.json"
+  printf 'old service\n' > "$FLUX_AGENT_SYSTEMD_SERVICE_FILE"
+  SERVER_ADDR="new.example.com:443"
+  SECRET="new-secret"
+  DOWNLOAD_URL="https://example.com/gost"
+
+  ask_proxy_config() { :; }
+  ensure_download_url_initialized() { :; }
+  get_config_params() { :; }
+  check_and_install_tcpkill() { :; }
+  cleanup_legacy_gost_installation() { :; }
+  verify_downloaded_binary() { :; }
+  curl() {
+    local output=""
+    while [[ $# -gt 0 ]]; do
+      if [[ "$1" == "-o" ]]; then output="$2"; shift 2; continue; fi
+      shift
+    done
+    printf '#!/bin/bash\necho "new version"\n' > "$output"
+    chmod +x "$output"
+  }
+  local systemctl_calls=""
+  systemctl() { systemctl_calls+=$'\n'"$*"; return 0; }
+  # the new binary never becomes active; the restored one does
+  local wait_calls=0
+  wait_flux_agent_active() {
+    wait_calls=$((wait_calls + 1))
+    [[ "$(cat "$INSTALL_DIR/flux_agent")" == *"old version"* ]]
+  }
+
+  local rc="0"
+  install_flux_agent >/dev/null 2>&1 || rc="$?"
+
+  assert_equals "1" "$rc" "install_flux_agent must fail when the new service does not start"
+  [[ "$(cat "$INSTALL_DIR/flux_agent")" == *"old version"* ]] || fail "old binary must be restored"
+  assert_equals '{"addr":"old.example.com","secret":"old-secret"}' "$(cat "$INSTALL_DIR/config.json")" "old config.json must be restored"
+  assert_equals "old service" "$(cat "$FLUX_AGENT_SYSTEMD_SERVICE_FILE")" "old service file must be restored"
+  [[ ! -e "$INSTALL_DIR/.install-backup" ]] || fail "backup directory should be cleaned up after rollback"
+  [[ "$systemctl_calls" == *"start flux_agent"* ]] || fail "rollback should start the restored service"
+  [[ "$wait_calls" -ge 2 ]] || fail "rollback should verify the restored service is active"
+)
+
+test_main_propagates_install_failure_and_keeps_script() (
+  set -euo pipefail
+  load_script_without_main "$ROOT_DIR/install.sh"
+
+  SERVER_ADDR="panel.example.com:443"
+  SECRET="secret"
+  require_root() { :; }
+  install_flux_agent() { return 3; }
+  delete_self() { fail "main must not delete the script when the operation failed"; }
+
+  local rc="0"
+  ( main >/dev/null 2>&1 ) || rc="$?"
+  assert_equals "3" "$rc" "main must propagate the installer exit code"
+)
+
+test_main_requires_root() (
+  set -euo pipefail
+  load_script_without_main "$ROOT_DIR/install.sh"
+
+  SERVER_ADDR="panel.example.com:443"
+  SECRET="secret"
+  require_root() { return 1; }
+  install_flux_agent() { fail "main must not install without root"; }
+
+  local rc="0"
+  ( main >/dev/null 2>&1 ) || rc="$?"
+  assert_equals "1" "$rc" "main must exit 1 when not running as root"
+)
+
 test_install_script_respects_disabled_proxy
 test_install_script_asks_for_proxy_config
 test_install_script_recomputes_download_url_after_prompt
@@ -569,5 +774,13 @@ test_cleanup_legacy_gost_installation_skips_systemd_on_openrc
 test_install_script_accepts_proxy_url_env_without_prompt
 test_panel_install_script_is_valid_and_defaults_to_direct
 test_install_script_defaults_to_direct_download
+test_get_architecture_rejects_unknown_arch
+test_checksum_url_is_direct_github_even_with_proxy
+test_verify_downloaded_binary_fails_without_checksum_in_github_mode
+test_verify_downloaded_binary_accepts_matching_checksum
+test_ask_proxy_config_never_prompts_without_tty
+test_install_flux_agent_rolls_back_when_new_service_fails
+test_main_propagates_install_failure_and_keeps_script
+test_main_requires_root
 
 echo "install script tests passed"

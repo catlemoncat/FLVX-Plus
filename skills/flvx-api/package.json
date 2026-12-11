@@ -15,7 +15,7 @@
     "traffic-forwarding",
     "gost"
   ],
-  "license": "MIT",
+  "license": "GPL-3.0",
   "author": "FLVX Team",
   "files": [
     "SKILL.md",
@@ -30,10 +30,7 @@
     "url": "https://github.com/catlemoncat/FLVX-Plus/issues"
   },
   "homepage": "https://github.com/catlemoncat/FLVX-Plus/tree/main/skills/flvx-api#readme",
-  "publishConfig": {
-    "access": "public",
-    "registry": "https://registry.npmjs.org"
-  },
+  "private": true,
   "opencode": {
     "skill": true,
     "installTo": "~/.agents/skills/flvx-api"

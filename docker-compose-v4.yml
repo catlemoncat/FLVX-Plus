@@ -1,5 +1,8 @@
 # FLVX Plus 发布镜像版 Compose（由 Release 工作流随版本发布；镜像来自 ghcr.io/catlemoncat）。
 # 从源码构建请使用仓库根目录的 docker-compose.yml + deploy.sh。
+#
+# 同目录 .env 必填：JWT_SECRET（openssl rand -hex 32）、POSTGRES_PASSWORD（即使只用 SQLite 也要给 postgres
+# 服务一个随机密码，或改用 docker compose up -d backend frontend 不启动它）。其余变量见 DEPLOY.md「发布镜像版 Compose」。
 services:
   backend:
     image: ghcr.io/catlemoncat/flvx-plus-backend:${FLUX_VERSION:-latest}
@@ -14,15 +17,28 @@ services:
       DB_TYPE: ${DB_TYPE:-sqlite}
       DB_PATH: /app/data/gost.db
       DATABASE_URL: ${DATABASE_URL:-}
-      JWT_SECRET: ${JWT_SECRET}
+      JWT_SECRET: ${JWT_SECRET:?请在 .env 中设置 JWT_SECRET（openssl rand -hex 32）}
       FLVX_WEBAUTHN_ORIGIN: ${FLVX_WEBAUTHN_ORIGIN:-}
       SERVER_ADDR: :6365
-      TZ: Asia/Shanghai
+      TZ: ${TZ:-Asia/Shanghai}
       FLUX_VERSION: ${FLUX_VERSION:-dev}
+      # 两步验证 / 通知配置的加密密钥（32 字节 base64，openssl rand -base64 32）。留空时功能不可用；生成后不要更换。
+      FLVX_PLUS_TOTP_KEY: ${FLVX_PLUS_TOTP_KEY:-}
+      FLVX_PLUS_NOTIFICATION_KEY: ${FLVX_PLUS_NOTIFICATION_KEY:-}
+      # 本项目的 GitHub 仓库与可选的自建前缀加速代理（默认关闭），面板一键升级与 GitHub 模式的 Agent 下载使用。
+      FLVX_GITHUB_REPO: ${FLVX_GITHUB_REPO:-catlemoncat/FLVX-Plus}
+      FLVX_GITHUB_PROXY_URL: ${FLVX_GITHUB_PROXY_URL:-}
+      FLVX_GITHUB_PROXY_ENABLED: ${FLVX_GITHUB_PROXY_ENABLED:-false}
+      # 面板内「系统升级」（自升级）所需：部署目录与后端容器名，以及下面挂载的 docker.sock。
       PANEL_DEPLOY_DIR: /opt/flvx-plus
       PANEL_BACKEND_CONTAINER: flvx-plus-backend
+      # 安全权衡：镜像默认启动后降权为非 root 用户 paneld，此时无法访问挂载进来的 docker.sock，
+      # 面板内「系统升级」会提示不可用但其他功能正常。要启用自升级，需在 .env 设置 PANEL_RUN_AS_ROOT=1 —
+      # 这意味着后端进程以 root 运行并持有 docker.sock，等同于宿主机 root 权限；只在信任面板管理员且
+      # 确有需要时开启。不想暴露 docker.sock 时请删除下面的挂载行（之后自升级只能手动 docker compose pull/up）。
+      PANEL_RUN_AS_ROOT: ${PANEL_RUN_AS_ROOT:-0}
     ports:
-      - "${BACKEND_PORT}:6365"
+      - "${BACKEND_PORT:-6365}:6365"
     volumes:
       - sqlite_data:/app/data
       - /var/run/docker.sock:/var/run/docker.sock
@@ -49,8 +65,8 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-flux_panel}
       POSTGRES_USER: ${POSTGRES_USER:-flux_panel}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-flux_panel_change_me}
-      TZ: Asia/Shanghai
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请在 .env 中设置 POSTGRES_PASSWORD（不提供默认密码）}
+      TZ: ${TZ:-Asia/Shanghai}
     volumes:
       - postgres_data:/var/lib/postgresql/data
     networks:
@@ -72,7 +88,7 @@ services:
         max-size: "20m"
         max-file: "3"
     ports:
-      - "${FRONTEND_PORT}:80"
+      - "${FRONTEND_PORT:-6366}:80"
     depends_on:
       backend:
         condition: service_healthy
@@ -95,4 +111,4 @@ networks:
     driver: bridge
     ipam:
       config:
-        - subnet: 172.80.0.0/16 
+        - subnet: 172.80.0.0/16

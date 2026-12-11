@@ -24,3 +24,16 @@ Copyright 2026 catlemoncat
 This distribution (FLVX Plus) is a fork of FLVX. Modifications are licensed under the
 GNU General Public License v3.0 (see LICENSE); components inherited from flux-panel keep
 their Apache License 2.0 notices (see LICENSE-APACHE).
+
+-------------------------------------------------------------------------
+go-gost (directory go-gost/, including go-gost/x/)
+
+The forwarding agent is a fork of GOST v3 and its extension module:
+  https://github.com/go-gost/gost
+  https://github.com/go-gost/x
+Copyright (c) 2016 ginuerzh
+
+Both are licensed under the MIT License; the full text is in go-gost/LICENSE and must be
+kept with any redistribution of that code. Modifications made in this repository are
+licensed under the GNU General Public License v3.0 (see LICENSE).
+-------------------------------------------------------------------------
