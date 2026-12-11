@@ -13,8 +13,6 @@ import React, {
   useRef,
   useState,
 } from "react";
-
-import { useVisibleInterval } from "@/hooks/use-visible-interval";
 import {
   LineChart,
   Line,
@@ -41,6 +39,7 @@ import {
 } from "lucide-react";
 import toast from "react-hot-toast";
 
+import { useVisibleInterval } from "@/hooks/use-visible-interval";
 import { formatTraffic } from "@/utils/traffic";
 import {
   DistroIcon,

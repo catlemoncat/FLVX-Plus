@@ -154,7 +154,9 @@ function parseQuality(items: TunnelQualityApiItem[]): Map<string, HopQuality> {
 
     if (item.chainDetails) {
       try {
-        details = JSON.parse(item.chainDetails) as TunnelQualityChainDetailsApiItem;
+        details = JSON.parse(
+          item.chainDetails,
+        ) as TunnelQualityChainDetailsApiItem;
       } catch {
         details = null;
       }
@@ -170,7 +172,9 @@ function parseQuality(items: TunnelQualityApiItem[]): Map<string, HopQuality> {
           : nodeKey(hop.toNodeId);
       const key = `${item.tunnelId}|${nodeKey(hop.fromNodeId)}|${to}`;
       const errorMessage =
-        "errorMessage" in hop ? (hop.errorMessage as string | undefined) : undefined;
+        "errorMessage" in hop
+          ? (hop.errorMessage as string | undefined)
+          : undefined;
 
       map.set(key, {
         latency: hop.latency > 0 ? hop.latency : undefined,
@@ -303,7 +307,11 @@ export function buildTopologyGraph(input: {
       edges.set(key, edge);
     }
     const direct = Number(tunnel.type) !== 2;
-    const name = toTarget ? (direct ? "直转" : "落地") : tunnel.name || `隧道 #${tunnel.id}`;
+    const name = toTarget
+      ? direct
+        ? "直转"
+        : "落地"
+      : tunnel.name || `隧道 #${tunnel.id}`;
 
     edge.tunnelIds.add(Number(tunnel.id));
     account(edge, forward);
@@ -320,7 +328,9 @@ export function buildTopologyGraph(input: {
     if (hop) {
       if (hop.latency !== undefined) {
         edge.latency =
-          edge.latency === undefined ? hop.latency : Math.min(edge.latency, hop.latency);
+          edge.latency === undefined
+            ? hop.latency
+            : Math.min(edge.latency, hop.latency);
       }
       if (hop.loss !== undefined) edge.loss = hop.loss;
       if (hop.error) edge.error = hop.error;
@@ -385,7 +395,9 @@ export function buildTopologyGraph(input: {
         target.tunnelIds.add(Number(tunnel.id));
         rule.nodeKeys.add(target.key);
         for (const from of last) {
-          rule.edgeKeys.add(addEdge(from, target.key, forward, tunnel, true, false));
+          rule.edgeKeys.add(
+            addEdge(from, target.key, forward, tunnel, true, false),
+          );
         }
       }
     }
@@ -470,7 +482,9 @@ function collapseTargets(
     list.sort(
       (a, b) =>
         b.traffic - a.traffic ||
-        (nodes.get(a.to)?.name ?? "").localeCompare(nodes.get(b.to)?.name ?? ""),
+        (nodes.get(a.to)?.name ?? "").localeCompare(
+          nodes.get(b.to)?.name ?? "",
+        ),
     );
     const hidden = list.slice(Math.max(1, limit - 1));
     const gKey = groupKey(from);
@@ -516,13 +530,16 @@ function collapseTargets(
         account(group, forward);
         account(gEdge, forward);
       });
-      for (const name of edge.names) if (!gEdge.names.includes(name)) gEdge.names.push(name);
+      for (const name of edge.names)
+        if (!gEdge.names.includes(name)) gEdge.names.push(name);
       gEdge.direct = gEdge.direct || edge.direct;
       gEdge.active = gEdge.active || edge.active;
       if (edge.error && !gEdge.error) gEdge.error = edge.error;
       if (edge.latency !== undefined) {
         gEdge.latency =
-          gEdge.latency === undefined ? edge.latency : Math.min(gEdge.latency, edge.latency);
+          gEdge.latency === undefined
+            ? edge.latency
+            : Math.min(gEdge.latency, edge.latency);
       }
       edges.delete(edge.key);
       remapEdge.set(edge.key, gEdgeKey);
@@ -639,7 +656,9 @@ export function layoutTopology(graph: TopologyGraph): TopologyLayout {
 
         if (!ps.length) return indexOf.get(key) ?? 0;
 
-        return ps.reduce((sum, p) => sum + (indexOf.get(p) ?? 0), 0) / ps.length;
+        return (
+          ps.reduce((sum, p) => sum + (indexOf.get(p) ?? 0), 0) / ps.length
+        );
       };
 
       columns[l] = [...columns[l]].sort((a, b) => score(a) - score(b));
@@ -692,7 +711,10 @@ export function layoutTopology(graph: TopologyGraph): TopologyLayout {
   return { boxes, divider };
 }
 
-export function boundsOf(boxes: Iterable<Box>, divider?: TopologyLayout["divider"]) {
+export function boundsOf(
+  boxes: Iterable<Box>,
+  divider?: TopologyLayout["divider"],
+) {
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
@@ -774,7 +796,9 @@ export function edgeState(edge: GraphEdge): EdgeState {
 
 export function edgeLabel(edge: GraphEdge): string {
   const base =
-    edge.names.length > 1 ? `${edge.names[0]} +${edge.names.length - 1}` : edge.names[0];
+    edge.names.length > 1
+      ? `${edge.names[0]} +${edge.names.length - 1}`
+      : edge.names[0];
   const latency =
     edge.latency !== undefined ? ` · ${Math.round(edge.latency)}ms` : "";
   const loss =
@@ -788,11 +812,15 @@ export function edgeLabel(edge: GraphEdge): string {
 export function edgeTitle(edge: GraphEdge): string {
   const lines = [edge.names.join(" / ")];
 
-  if (edge.latency !== undefined) lines.push(`延迟 ${Math.round(edge.latency)} ms`);
-  if (edge.loss !== undefined) lines.push(`丢包 ${Number(edge.loss.toFixed(1))}%`);
+  if (edge.latency !== undefined)
+    lines.push(`延迟 ${Math.round(edge.latency)} ms`);
+  if (edge.loss !== undefined)
+    lines.push(`丢包 ${Number(edge.loss.toFixed(1))}%`);
   if (edge.error) lines.push(`异常：${edge.error}`);
   else if (isSlowEdge(edge)) {
-    lines.push(`偏慢（延迟 ≥ ${SLOW_LATENCY_MS}ms 或丢包 ≥ ${SLOW_LOSS_PERCENT}%）`);
+    lines.push(
+      `偏慢（延迟 ≥ ${SLOW_LATENCY_MS}ms 或丢包 ≥ ${SLOW_LOSS_PERCENT}%）`,
+    );
   }
   lines.push(`${edge.forwardIds.size} 条规则经过`);
 

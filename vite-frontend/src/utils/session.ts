@@ -74,7 +74,13 @@ export const readSession = (): SessionData => {
 
 export const getPasswordChangeRequired = (): boolean => {
   const token = getToken();
-  return !!token && (localStorage.getItem(SESSION_STORAGE_KEYS.passwordChangeRequired) === "true" || getMustChangePasswordFromToken(token));
+
+  return (
+    !!token &&
+    (localStorage.getItem(SESSION_STORAGE_KEYS.passwordChangeRequired) ===
+      "true" ||
+      getMustChangePasswordFromToken(token))
+  );
 };
 
 export const writeLoginSession = (payload: LoginSessionPayload): void => {

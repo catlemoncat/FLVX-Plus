@@ -3,8 +3,6 @@ import type { RealtimeNodeMetric } from "@/pages/node/monitor-view";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import toast from "react-hot-toast";
-
-import { useVisibleInterval } from "@/hooks/use-visible-interval";
 import {
   RefreshCw,
   LayoutGrid,
@@ -13,6 +11,7 @@ import {
   ArrowRightLeft,
 } from "lucide-react";
 
+import { useVisibleInterval } from "@/hooks/use-visible-interval";
 import { AnimatedPage } from "@/components/animated-page";
 import { Button } from "@/shadcn-bridge/heroui/button";
 import { Card, CardBody, CardHeader } from "@/shadcn-bridge/heroui/card";
@@ -106,10 +105,19 @@ export default function MonitorPage() {
         const receivedAt = Date.now();
         const incomingUptime = Number(metric.uptime ?? 0);
 
-        const summaryValid = [metric.cpuUsage ?? metric.cpu_usage,
-          metric.tcpConns ?? metric.tcp_conns, metric.udpConns ?? metric.udp_conns,
-          metric.netInSpeed ?? metric.net_in_speed, metric.netOutSpeed ?? metric.net_out_speed]
-          .every(v => (typeof v === "number" || (typeof v === "string" && v.trim() !== "")) && Number.isFinite(Number(v)));
+        const summaryValid = [
+          metric.cpuUsage ?? metric.cpu_usage,
+          metric.tcpConns ?? metric.tcp_conns,
+          metric.udpConns ?? metric.udp_conns,
+          metric.netInSpeed ?? metric.net_in_speed,
+          metric.netOutSpeed ?? metric.net_out_speed,
+        ].every(
+          (v) =>
+            (typeof v === "number" ||
+              (typeof v === "string" && v.trim() !== "")) &&
+            Number.isFinite(Number(v)),
+        );
+
         setRealtimeNodeMetrics((prev) => ({
           ...prev,
           [nodeId]: {
@@ -221,28 +229,76 @@ export default function MonitorPage() {
   }, [nodes]);
 
   const [summaryNow, setSummaryNow] = useState(Date.now);
+
   useEffect(() => {
     const timer = window.setInterval(() => setSummaryNow(Date.now()), 10000);
+
     return () => window.clearInterval(timer);
   }, []);
-  const aggregateMetrics = summarizeNodes(nodeMap.values(), realtimeNodeMetrics, Date.now(), wsConnected);
+  const aggregateMetrics = summarizeNodes(
+    nodeMap.values(),
+    realtimeNodeMetrics,
+    Date.now(),
+    wsConnected,
+  );
   const summaryCards = [
-    { label: "平均 CPU 使用率", value: aggregateMetrics.avgCpu === null ? "—" : `${aggregateMetrics.avgCpu.toFixed(1)}%`, note: "有效节点平均值" },
-    { label: "TCP / UDP 连接数", value: aggregateMetrics.totalConns === null ? "—" : aggregateMetrics.totalConns.toLocaleString(), note: "节点连接数合计，非独立客户数" },
-    { label: "实时双向带宽", value: aggregateMetrics.totalBandwidth === null ? "—" : formatBytesPerSecond(aggregateMetrics.totalBandwidth), note: "节点网卡速率合计，多跳可能重复计量" },
+    {
+      label: "平均 CPU 使用率",
+      value:
+        aggregateMetrics.avgCpu === null
+          ? "—"
+          : `${aggregateMetrics.avgCpu.toFixed(1)}%`,
+      note: "有效节点平均值",
+    },
+    {
+      label: "TCP / UDP 连接数",
+      value:
+        aggregateMetrics.totalConns === null
+          ? "—"
+          : aggregateMetrics.totalConns.toLocaleString(),
+      note: "节点连接数合计，非独立客户数",
+    },
+    {
+      label: "实时双向带宽",
+      value:
+        aggregateMetrics.totalBandwidth === null
+          ? "—"
+          : formatBytesPerSecond(aggregateMetrics.totalBandwidth),
+      note: "节点网卡速率合计，多跳可能重复计量",
+    },
   ];
 
   return (
     <AnimatedPage className="px-3 lg:px-6 py-8">
-      <div className="mb-6 grid grid-cols-1 gap-3 md:grid-cols-3" data-refresh-time={summaryNow}>
-        {summaryCards.map(item => <div key={item.label} className="rounded-2xl border border-default-200 bg-content1 p-5">
-          <p className="text-sm font-medium text-default-600">{item.label}</p>
-          <p className="my-3 text-3xl font-semibold tracking-tight tabular-nums text-foreground">{item.value}</p>
-          <p className="text-xs text-default-500">{item.note}</p>
-          <p className="mt-2 text-xs text-default-500">有效数据 {aggregateMetrics.sampled}/{aggregateMetrics.online} 台在线节点{!wsConnected ? " · 实时连接断开" : ""}</p>
-        </div>)}
+      <div
+        className="mb-6 grid grid-cols-1 gap-3 md:grid-cols-3"
+        data-refresh-time={summaryNow}
+      >
+        {summaryCards.map((item) => (
+          <div
+            key={item.label}
+            className="rounded-2xl border border-default-200 bg-content1 p-5"
+          >
+            <p className="text-sm font-medium text-default-600">{item.label}</p>
+            <p className="my-3 text-3xl font-semibold tracking-tight tabular-nums text-foreground">
+              {item.value}
+            </p>
+            <p className="text-xs text-default-500">{item.note}</p>
+            <p className="mt-2 text-xs text-default-500">
+              有效数据 {aggregateMetrics.sampled}/{aggregateMetrics.online}{" "}
+              台在线节点{!wsConnected ? " · 实时连接断开" : ""}
+            </p>
+          </div>
+        ))}
       </div>
-      {getAdminFlag() && <><PlusAlertThresholds /><PlusNodeThresholds /><PlusNotifications /><PlusWeightObserve /></>}
+      {getAdminFlag() && (
+        <>
+          <PlusAlertThresholds />
+          <PlusNodeThresholds />
+          <PlusNotifications />
+          <PlusWeightObserve />
+        </>
+      )}
       <PlusAlertCenter />
       <PlusIncidentHistory />
       <div className="mb-6 space-y-3">

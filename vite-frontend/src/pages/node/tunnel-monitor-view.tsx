@@ -36,6 +36,7 @@ import {
 } from "lucide-react";
 import toast from "react-hot-toast";
 
+import { useVisibleInterval } from "@/hooks/use-visible-interval";
 import { formatTraffic } from "@/utils/traffic";
 import {
   getMonitorTunnels,
@@ -840,13 +841,10 @@ export function TunnelMonitorView({
     void loadTunnelQualityConfig();
   }, [loadTunnelQualityConfig, loadTunnels]);
 
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      void loadTunnels({ silent: true });
-    }, 60_000);
-
-    return () => window.clearInterval(timer);
-  }, [loadTunnels]);
+  // Pause the periodic refresh while the tab is hidden; nobody is watching.
+  useVisibleInterval(() => {
+    void loadTunnels({ silent: true });
+  }, 60_000);
 
   useEffect(() => {
     const handleMonitorTunnelQualityEnabledChanged = (event: Event) => {

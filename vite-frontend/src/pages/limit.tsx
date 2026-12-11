@@ -252,7 +252,13 @@ export default function LimitPage() {
               <List className="w-4 h-4" />
             )}
           </Button>
-          <Button color="primary" size="sm" startContent={<Plus className="h-4 w-4" />} variant="solid" onPress={handleAdd}>
+          <Button
+            color="primary"
+            size="sm"
+            startContent={<Plus className="h-4 w-4" />}
+            variant="solid"
+            onPress={handleAdd}
+          >
             新增限速
           </Button>
         </div>

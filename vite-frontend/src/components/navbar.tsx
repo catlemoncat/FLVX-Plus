@@ -9,11 +9,7 @@ import {
 } from "@/shadcn-bridge/heroui/navbar";
 import { SharedWorkspaceBadge } from "@/components/plus-shared-workspace";
 import { BrandLogo } from "@/components/brand-logo";
-import {
-  siteConfig,
-  getCachedConfig,
-  normalizeAppName,
-} from "@/config/site";
+import { siteConfig, getCachedConfig, normalizeAppName } from "@/config/site";
 import { useWebViewMode } from "@/hooks/useWebViewMode";
 
 export const Navbar = () => {
@@ -79,7 +75,7 @@ export const Navbar = () => {
               <BrandLogo size={24} />
               <p className="font-bold text-inherit truncate">{appName}</p>
             </Link>
-          <SharedWorkspaceBadge />
+            <SharedWorkspaceBadge />
           </NavbarBrand>
         </NavbarContent>
 

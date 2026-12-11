@@ -60,6 +60,8 @@ export default function DashboardPage() {
 
   const {
     loading,
+    loadError,
+    retryLoad,
     userInfo,
     userTunnels,
     forwardList,
@@ -317,9 +319,7 @@ export default function DashboardPage() {
 
     return (
       <div className="w-full">
-        <div
-          className={`w-full bg-default-200 rounded-full ${height}`}
-        >
+        <div className={`w-full bg-default-200 rounded-full ${height}`}>
           <div
             className={`${height} rounded-full transition-all duration-300 ${getUsageColor(percentage)}`}
             style={{ width: `${Math.min(percentage, 100)}%` }}
@@ -630,6 +630,19 @@ export default function DashboardPage() {
     return (
       <div className="px-3 lg:px-6 flex-grow pt-2 lg:pt-4">
         <PageLoadingState message="正在加载数据..." />
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div className="px-3 lg:px-6 flex-grow pt-2 lg:pt-4">
+        <div className="flex h-64 flex-col items-center justify-center gap-3">
+          <span className="text-danger">加载失败：{loadError}</span>
+          <Button color="primary" variant="flat" onPress={retryLoad}>
+            重试
+          </Button>
+        </div>
       </div>
     );
   }

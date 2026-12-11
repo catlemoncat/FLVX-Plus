@@ -1,12 +1,14 @@
 import { useEffect, useState } from "react";
 
 import { siteConfig } from "@/config/site";
+import { getAdminFlag } from "@/utils/session";
 import {
   UPDATE_CHANNEL_CHANGED_EVENT,
   type UpdateReleaseChannel,
   getLatestVersionByChannel,
   getUpdateReleaseChannel,
   hasVersionUpdate,
+  isComparableVersion,
 } from "@/utils/version-update";
 
 const FALLBACK_GITHUB_REPO = "https://github.com/catlemoncat/FLVX-Plus";
@@ -54,19 +56,38 @@ export function VersionFooter({
   useEffect(() => {
     let active = true;
 
+    const reset = () => {
+      setUpdateAvailable(false);
+      setLatestUpdateVersion(null);
+    };
+
+    // Only an admin can act on an update, and a build without a numeric
+    // version (dev / beta / local) has nothing to compare against: skip the
+    // GitHub round-trip entirely in both cases.
+    if (!getAdminFlag() || !isComparableVersion(version)) {
+      reset();
+
+      return;
+    }
+
     const checkUpdate = async () => {
-      const latestVersion = await getLatestVersionByChannel(
-        channel,
-        siteConfig.github_repo || FALLBACK_GITHUB_REPO,
-      );
+      let latestVersion: string | null = null;
+
+      try {
+        latestVersion = await getLatestVersionByChannel(
+          channel,
+          siteConfig.github_repo || FALLBACK_GITHUB_REPO,
+        );
+      } catch {
+        latestVersion = null;
+      }
 
       if (!active) {
         return;
       }
 
       if (!latestVersion) {
-        setUpdateAvailable(false);
-        setLatestUpdateVersion(null);
+        reset();
 
         return;
       }

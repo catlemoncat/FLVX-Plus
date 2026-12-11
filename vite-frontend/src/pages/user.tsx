@@ -1073,7 +1073,13 @@ export default function UserPage() {
               <List className="w-4 h-4" />
             )}
           </Button>
-          <Button color="primary" size="sm" startContent={<Plus className="h-4 w-4" />} variant="solid" onPress={handleAdd}>
+          <Button
+            color="primary"
+            size="sm"
+            startContent={<Plus className="h-4 w-4" />}
+            variant="solid"
+            onPress={handleAdd}
+          >
             新增用户
           </Button>
         </div>

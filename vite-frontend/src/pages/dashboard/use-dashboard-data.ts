@@ -91,6 +91,10 @@ const buildExpirationNotificationKey = (
 
 interface DashboardDataState {
   loading: boolean;
+  /** Set when the package request failed and no data is on screen yet. */
+  loadError: string | null;
+  /** Re-run the package request (clears loadError first). */
+  retryLoad: () => void;
   userInfo: DashboardUserInfo;
   userTunnels: DashboardUserTunnel[];
   forwardList: DashboardForward[];
@@ -257,6 +261,7 @@ const normalizeNodeExpiryReminders = (items: NodeApiItem[]) => {
 
 export const useDashboardData = (): DashboardDataState => {
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [userInfo, setUserInfo] = useState<DashboardUserInfo>(
     {} as DashboardUserInfo,
   );
@@ -275,6 +280,7 @@ export const useDashboardData = (): DashboardDataState => {
   const [isAnnouncementModalOpen, setIsAnnouncementModalOpen] = useState(false);
   const isMountedRef = useRef(true);
   const packageRequestInFlightRef = useRef(false);
+  const packageLoadedOnceRef = useRef(false);
   const nodeExpiryRequestInFlightRef = useRef(false);
 
   const applyPackageData = useCallback(
@@ -293,6 +299,8 @@ export const useDashboardData = (): DashboardDataState => {
         return;
       }
 
+      packageLoadedOnceRef.current = true;
+      setLoadError(null);
       setUserInfo(data.userInfo || ({} as DashboardUserInfo));
       setUserTunnels(normalizedTunnelPermissions);
       setForwardList(normalizedForwards);
@@ -318,18 +326,28 @@ export const useDashboardData = (): DashboardDataState => {
         setLoading(true);
       }
 
+      // A failed load must not leave the empty initial state on screen
+      // looking like real (zero) data. Surface the error until a later
+      // attempt succeeds; background refreshes keep showing the last good data.
+      const reportFailure = (message: string) => {
+        if (notifyOnError) {
+          toast.error(message);
+        }
+        if (isMountedRef.current && !packageLoadedOnceRef.current) {
+          setLoadError(message);
+        }
+      };
+
       try {
         const res = await getUserPackageInfo();
 
         if (res.code === 0) {
           applyPackageData(res.data || {});
-        } else if (notifyOnError) {
-          toast.error(res.msg || "获取套餐信息失败");
+        } else {
+          reportFailure(res.msg || "获取套餐信息失败");
         }
       } catch {
-        if (notifyOnError) {
-          toast.error("获取套餐信息失败");
-        }
+        reportFailure("获取套餐信息失败");
       } finally {
         packageRequestInFlightRef.current = false;
 
@@ -423,7 +441,6 @@ export const useDashboardData = (): DashboardDataState => {
     if (adminFlag) {
       void loadNodeExpiryData();
     }
-    localStorage.setItem("e", "/dashboard");
 
     return () => {
       isMountedRef.current = false;
@@ -463,8 +480,15 @@ export const useDashboardData = (): DashboardDataState => {
     };
   }, [isAdmin, loadNodeExpiryData, loadPackageData]);
 
+  const retryLoad = useCallback(() => {
+    setLoadError(null);
+    void loadPackageData({ notifyOnError: true });
+  }, [loadPackageData]);
+
   return {
     loading,
+    loadError,
+    retryLoad,
     userInfo,
     userTunnels,
     forwardList,

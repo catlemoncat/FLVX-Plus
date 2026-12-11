@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import axios from "axios";
 
+import { isTokenValid } from "@/utils/jwt";
 import { getToken } from "@/utils/session";
 
 interface NodeRealtimeMessage {
@@ -20,6 +21,13 @@ const STANDARD_RECONNECT_DELAY_MS = 3000;
 const MAX_STANDARD_RECONNECT_DELAY_MS = 15000;
 const FALLBACK_RECONNECT_DELAY_MS = 30000;
 
+// Close codes that mean "the server refused this credential": retrying with
+// the same token cannot succeed. 1008 is the standard policy-violation code;
+// 4401/4403 are the conventional application codes for unauthorized/forbidden.
+// (The backend currently rejects before the upgrade with HTTP 403, which the
+// browser reports as 1006; the token check below covers that path.)
+const AUTH_REJECTED_CLOSE_CODES = new Set([1008, 4401, 4403]);
+
 // The JWT is sent as a WebSocket subprotocol entry ("flvx-token.<jwt>") that the
 // backend reads and answers with "flvx-auth". Browsers cannot set headers on a
 // WebSocket handshake, and putting the token in the URL leaks it into proxy
@@ -27,22 +35,39 @@ const FALLBACK_RECONNECT_DELAY_MS = 30000;
 const WS_AUTH_SUBPROTOCOL = "flvx-auth";
 const WS_TOKEN_SUBPROTOCOL_PREFIX = "flvx-token.";
 
+/**
+ * Builds an absolute ws(s):// URL for the realtime feed from the axios base
+ * URL. The base is usually the relative "/api/v1/" (nginx proxies the socket
+ * on the same origin), so it is resolved against the current page first; a
+ * WebView may have set an absolute http(s) base pointing at another host.
+ */
 const getRealtimeWsUrl = (): string => {
   const baseUrl =
     axios.defaults.baseURL ||
     (import.meta.env.VITE_API_BASE
       ? `${import.meta.env.VITE_API_BASE}/api/v1/`
       : "/api/v1/");
+  const resolved = new URL(baseUrl, window.location.href);
 
-  return (
-    baseUrl.replace(/^http/, "ws").replace(/\/api\/v1\/$/, "") +
-    "/system-info?type=0"
-  );
+  resolved.protocol = resolved.protocol === "https:" ? "wss:" : "ws:";
+  resolved.pathname =
+    resolved.pathname.replace(/\/api\/v1\/?$/, "").replace(/\/+$/, "") +
+    "/system-info";
+  resolved.search = "?type=0";
+  resolved.hash = "";
+
+  return resolved.toString();
 };
 
-const getRealtimeWsProtocols = (): string[] => [
+const getUsableToken = (): string | null => {
+  const token = getToken();
+
+  return token && isTokenValid(token) ? token : null;
+};
+
+const getRealtimeWsProtocols = (token: string): string[] => [
   WS_AUTH_SUBPROTOCOL,
-  `${WS_TOKEN_SUBPROTOCOL_PREFIX}${getToken() || ""}`,
+  `${WS_TOKEN_SUBPROTOCOL_PREFIX}${token}`,
 ];
 
 export const useNodeRealtime = ({
@@ -116,11 +141,23 @@ export const useNodeRealtime = ({
       disconnect();
     }
 
+    // No valid session: the handshake would be refused and the app is about
+    // to redirect to the login page anyway. Do not open or schedule anything.
+    const token = getUsableToken();
+
+    if (!token) {
+      setWsConnected(false);
+      setWsConnecting(false);
+      setUsingPollingFallback(false);
+
+      return;
+    }
+
     try {
       setWsConnecting(true);
       websocketRef.current = new WebSocket(
         getRealtimeWsUrl(),
-        getRealtimeWsProtocols(),
+        getRealtimeWsProtocols(token),
       );
 
       websocketRef.current.onopen = () => {
@@ -142,12 +179,20 @@ export const useNodeRealtime = ({
 
       websocketRef.current.onerror = () => {};
 
-      websocketRef.current.onclose = () => {
+      websocketRef.current.onclose = (event) => {
         websocketRef.current = null;
         setWsConnected(false);
         setWsConnecting(false);
 
         if (!enabled) {
+          return;
+        }
+
+        // Stop retrying once the credential is gone or was rejected: every
+        // further attempt would fail the same way and only add log noise.
+        if (AUTH_REJECTED_CLOSE_CODES.has(event.code) || !getUsableToken()) {
+          setUsingPollingFallback(false);
+
           return;
         }
 

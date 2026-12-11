@@ -26,15 +26,27 @@ import { CSS } from "@dnd-kit/utilities";
 import { LayoutGrid, List, Plus } from "lucide-react";
 
 import { SearchBar } from "@/components/search-bar";
-import { LinePoolPicker, NatEndpointPicker, type NatPatch } from "@/pages/node/line-pool";
+import {
+  LinePoolPicker,
+  NatEndpointPicker,
+  type NatPatch,
+} from "@/pages/node/line-pool";
 import { TopologyEditor } from "@/pages/tunnel/components/topology-editor";
 import { applyTopologyMove, topologySignature } from "@/pages/tunnel/topology";
 import { CapacityPlanner } from "@/pages/tunnel/components/capacity-planner";
 import { WeightPlanner } from "@/pages/tunnel/components/weight-plan";
-import { applyWeightPlan, weightDraftSignature } from "@/pages/tunnel/weight-plan";
+import {
+  applyWeightPlan,
+  weightDraftSignature,
+} from "@/pages/tunnel/weight-plan";
 import { DNSPublish } from "@/pages/tunnel/components/dns-publish";
 import { DNSHealth } from "@/pages/tunnel/components/dns-health";
-import { isHopWeight, hopWeightValue, validHopWeights, groupStrategy } from "@/pages/tunnel/weights";
+import {
+  isHopWeight,
+  hopWeightValue,
+  validHopWeights,
+  groupStrategy,
+} from "@/pages/tunnel/weights";
 import { AnimatedPage } from "@/components/animated-page";
 import { useFocusAction } from "@/hooks/useFocusAction";
 import { BatchActionResultModal } from "@/components/batch-action-result-modal";
@@ -881,7 +893,9 @@ export default function TunnelPage() {
       const chainNodes = [...(prev.chainNodes || [])];
       const currentGroup = chainNodes[groupIndex] || [];
       const protocol = currentGroup[0]?.protocol || "tls";
-      const strategy = isHopWeight(currentGroup[0]?.strategy) ? "w:1" : currentGroup[0]?.strategy || "round";
+      const strategy = isHopWeight(currentGroup[0]?.strategy)
+        ? "w:1"
+        : currentGroup[0]?.strategy || "round";
       const realNodes = currentGroup.filter((node) => node.nodeId !== -1);
       const mergedNodes = mergeOrderedNodes(
         realNodes,
@@ -906,8 +920,15 @@ export default function TunnelPage() {
   // 提交表单
   const handleSubmit = async () => {
     if (!validateForm()) return;
-    const groups = [...(form.chainNodes || []), form.outNodeId || []].map(g => g.filter(n => n.nodeId !== -1));
-    if (groups.some(g => !validHopWeights(g.map(n => n.strategy)))) { toast.error("加权组每个节点的权重必须为1至1000的整数"); return; }
+    const groups = [...(form.chainNodes || []), form.outNodeId || []].map((g) =>
+      g.filter((n) => n.nodeId !== -1),
+    );
+
+    if (groups.some((g) => !validHopWeights(g.map((n) => n.strategy)))) {
+      toast.error("加权组每个节点的权重必须为1至1000的整数");
+
+      return;
+    }
 
     setSubmitLoading(true);
     try {
@@ -1814,8 +1835,8 @@ export default function TunnelPage() {
         onDismiss={redeploy.clear}
       />
 
-      <CapacityPlanner tunnels={tunnels} nodes={nodes} />
-      <DNSPublish tunnels={tunnels} nodes={nodes} />
+      <CapacityPlanner nodes={nodes} tunnels={tunnels} />
+      <DNSPublish nodes={nodes} tunnels={tunnels} />
       <DNSHealth />
 
       {/* 隧道卡片网格 */}
@@ -2351,9 +2372,18 @@ export default function TunnelPage() {
                     <SelectItem key="2">隧道转发</SelectItem>
                   </Select>
 
-                  <TopologyEditor draft={form} nodes={nodes} disabled={submitLoading} onMove={(action, signature) => {
-                    setForm(prev => topologySignature(prev) === signature ? applyTopologyMove(prev, action) : prev);
-                  }} />
+                  <TopologyEditor
+                    disabled={submitLoading}
+                    draft={form}
+                    nodes={nodes}
+                    onMove={(action, signature) => {
+                      setForm((prev) =>
+                        topologySignature(prev) === signature
+                          ? applyTopologyMove(prev, action)
+                          : prev,
+                      );
+                    }}
+                  />
 
                   <Divider />
                   <h3 className="text-lg font-semibold">入口配置</h3>
@@ -2717,7 +2747,9 @@ export default function TunnelPage() {
                                       if (selectedKey) {
                                         updateChainStrategy(
                                           groupIndex,
-                                          selectedKey === "weighted" ? "w:1" : selectedKey,
+                                          selectedKey === "weighted"
+                                            ? "w:1"
+                                            : selectedKey,
                                         );
                                       }
                                     }}
@@ -2725,14 +2757,82 @@ export default function TunnelPage() {
                                     <SelectItem key="fifo">主备</SelectItem>
                                     <SelectItem key="round">轮询</SelectItem>
                                     <SelectItem key="rand">随机</SelectItem>
-                                    <SelectItem key="weighted">加权随机</SelectItem>
+                                    <SelectItem key="weighted">
+                                      加权随机
+                                    </SelectItem>
                                   </Select>
                                 </div>
-                                {isHopWeight(strategy) && <div className="rounded-lg border border-divider p-3 space-y-2">
-                                  <p className="text-xs text-default-600">按节点设置权重（1–1000），仅支持本地 Agent；新连接按概率分配。</p>
-                                  {groupNodes.filter(n=>n.nodeId>0).map(n=><Input key={n.nodeId} size="sm" label={`${nodes.find(x=>x.id===n.nodeId)?.name??n.nodeId} 权重`} type="number" min="1" max="1000" value={hopWeightValue(n.strategy)} onChange={e=>setForm(prev=>({...prev,chainNodes:(prev.chainNodes||[]).map((g,i)=>i===groupIndex?g.map(x=>x.nodeId===n.nodeId?{...x,strategy:"w:"+e.target.value}:x):g)}))}/>)}
-                                  {getTunnelForwardMode(form.inNodeId,nodes)==="agent" && <WeightPlanner key={weightDraftSignature(form)+":chain:"+groupIndex} members={groupNodes} nodes={nodes} disabled={submitLoading} onApply={result=>setForm(prev=>applyWeightPlan(prev,{role:"chain",index:groupIndex},weightDraftSignature(form),result,Date.now()))}/>}
-                                </div>}
+                                {isHopWeight(strategy) && (
+                                  <div className="rounded-lg border border-divider p-3 space-y-2">
+                                    <p className="text-xs text-default-600">
+                                      按节点设置权重（1–1000），仅支持本地
+                                      Agent；新连接按概率分配。
+                                    </p>
+                                    {groupNodes
+                                      .filter((n) => n.nodeId > 0)
+                                      .map((n) => (
+                                        <Input
+                                          key={n.nodeId}
+                                          label={`${nodes.find((x) => x.id === n.nodeId)?.name ?? n.nodeId} 权重`}
+                                          max="1000"
+                                          min="1"
+                                          size="sm"
+                                          type="number"
+                                          value={hopWeightValue(n.strategy)}
+                                          onChange={(e) =>
+                                            setForm((prev) => ({
+                                              ...prev,
+                                              chainNodes: (
+                                                prev.chainNodes || []
+                                              ).map((g, i) =>
+                                                i === groupIndex
+                                                  ? g.map((x) =>
+                                                      x.nodeId === n.nodeId
+                                                        ? {
+                                                            ...x,
+                                                            strategy:
+                                                              "w:" +
+                                                              e.target.value,
+                                                          }
+                                                        : x,
+                                                    )
+                                                  : g,
+                                              ),
+                                            }))
+                                          }
+                                        />
+                                      ))}
+                                    {getTunnelForwardMode(
+                                      form.inNodeId,
+                                      nodes,
+                                    ) === "agent" && (
+                                      <WeightPlanner
+                                        key={
+                                          weightDraftSignature(form) +
+                                          ":chain:" +
+                                          groupIndex
+                                        }
+                                        disabled={submitLoading}
+                                        members={groupNodes}
+                                        nodes={nodes}
+                                        onApply={(result) =>
+                                          setForm((prev) =>
+                                            applyWeightPlan(
+                                              prev,
+                                              {
+                                                role: "chain",
+                                                index: groupIndex,
+                                              },
+                                              weightDraftSignature(form),
+                                              result,
+                                              Date.now(),
+                                            ),
+                                          )
+                                        }
+                                      />
+                                    )}
+                                  </div>
+                                )}
 
                                 {/* 连接IP - 转发链节点 */}
                                 <Select
@@ -2746,7 +2846,8 @@ export default function TunnelPage() {
                                       : "按当前跳所选节点的共有IP进行选择，留空使用默认"
                                   }
                                   isDisabled={
-                                    groupNodes.some(n=>!!n.dialIp) || groupSelectedNodeIds.length === 0 ||
+                                    groupNodes.some((n) => !!n.dialIp) ||
+                                    groupSelectedNodeIds.length === 0 ||
                                     groupIpOptions.length === 0 ||
                                     isMultiNodeGroup
                                   }
@@ -2785,8 +2886,46 @@ export default function TunnelPage() {
                                     <SelectItem key={ip}>{ip}</SelectItem>
                                   ))}
                                 </Select>
-                                {groupSelectedNodeIds.length === 1 && !groupNodes.some(n=>!!n.dialIp) && <LinePoolPicker key={groupSelectedNodeIds[0]} nodeId={groupSelectedNodeIds[0]} allowed={groupIpOptions} onApply={ip=>updateChainConnectIp(groupIndex,ip)}/>}
-{groupNodes.filter(n=>n.nodeId>0).map(n=><NatEndpointPicker key={n.nodeId} nodeId={n.nodeId} name={nodes.find(x=>x.id===n.nodeId)?.name??String(n.nodeId)} current={n} onApply={(patch:NatPatch)=>setForm(prev=>({...prev,chainNodes:(prev.chainNodes||[]).map((g,i)=>i===groupIndex?g.map(x=>x.nodeId===n.nodeId?{...x,...patch}:x):g)}))}/>)}
+                                {groupSelectedNodeIds.length === 1 &&
+                                  !groupNodes.some((n) => !!n.dialIp) && (
+                                    <LinePoolPicker
+                                      key={groupSelectedNodeIds[0]}
+                                      allowed={groupIpOptions}
+                                      nodeId={groupSelectedNodeIds[0]}
+                                      onApply={(ip) =>
+                                        updateChainConnectIp(groupIndex, ip)
+                                      }
+                                    />
+                                  )}
+                                {groupNodes
+                                  .filter((n) => n.nodeId > 0)
+                                  .map((n) => (
+                                    <NatEndpointPicker
+                                      key={n.nodeId}
+                                      current={n}
+                                      name={
+                                        nodes.find((x) => x.id === n.nodeId)
+                                          ?.name ?? String(n.nodeId)
+                                      }
+                                      nodeId={n.nodeId}
+                                      onApply={(patch: NatPatch) =>
+                                        setForm((prev) => ({
+                                          ...prev,
+                                          chainNodes: (
+                                            prev.chainNodes || []
+                                          ).map((g, i) =>
+                                            i === groupIndex
+                                              ? g.map((x) =>
+                                                  x.nodeId === n.nodeId
+                                                    ? { ...x, ...patch }
+                                                    : x,
+                                                )
+                                              : g,
+                                          ),
+                                        }))
+                                      }
+                                    />
+                                  ))}
                               </div>
                             );
                           })}
@@ -2871,7 +3010,12 @@ export default function TunnelPage() {
                                         prev.outNodeId || [];
                                       const protocol =
                                         currentOutNodes[0]?.protocol || "tls";
-                                      const strategy = isHopWeight(currentOutNodes[0]?.strategy) ? "w:1" : currentOutNodes[0]?.strategy || "round";
+                                      const strategy = isHopWeight(
+                                        currentOutNodes[0]?.strategy,
+                                      )
+                                        ? "w:1"
+                                        : currentOutNodes[0]?.strategy ||
+                                          "round";
                                       const realNodes = currentOutNodes.filter(
                                         (ct) => ct.nodeId !== -1,
                                       );
@@ -3033,8 +3177,8 @@ export default function TunnelPage() {
                                     )
                                       return "round";
 
-                                    return (
-                                      groupStrategy(form.outNodeId[0].strategy || "round")
+                                    return groupStrategy(
+                                      form.outNodeId[0].strategy || "round",
                                     );
                                   })(),
                                 ]}
@@ -3061,7 +3205,10 @@ export default function TunnelPage() {
                                               nodeId: -1,
                                               chainType: 3,
                                               protocol: currentProtocol,
-                                              strategy: selectedKey === "weighted" ? "w:1" : selectedKey,
+                                              strategy:
+                                                selectedKey === "weighted"
+                                                  ? "w:1"
+                                                  : selectedKey,
                                             },
                                           ],
                                         };
@@ -3072,7 +3219,10 @@ export default function TunnelPage() {
                                         outNodeId: currentOutNodes.map(
                                           (ct) => ({
                                             ...ct,
-                                            strategy: selectedKey === "weighted" ? "w:1" : selectedKey,
+                                            strategy:
+                                              selectedKey === "weighted"
+                                                ? "w:1"
+                                                : selectedKey,
                                           }),
                                         ),
                                       };
@@ -3087,11 +3237,62 @@ export default function TunnelPage() {
                                 <SelectItem key="weighted">加权随机</SelectItem>
                               </Select>
                             </div>
-                            {isHopWeight(form.outNodeId?.[0]?.strategy) && <div className="rounded-lg border border-divider p-3 space-y-2">
-                              <p className="text-xs text-default-600">按节点设置权重（1–1000），仅支持本地 Agent；不迁移已建立的连接。</p>
-                              {(form.outNodeId||[]).filter(n=>n.nodeId>0).map(n=><Input key={n.nodeId} size="sm" label={`${nodes.find(x=>x.id===n.nodeId)?.name??n.nodeId} 权重`} type="number" min="1" max="1000" value={hopWeightValue(n.strategy)} onChange={e=>setForm(prev=>({...prev,outNodeId:(prev.outNodeId||[]).map(x=>x.nodeId===n.nodeId?{...x,strategy:"w:"+e.target.value}:x)}))}/>)}
-                              {getTunnelForwardMode(form.inNodeId,nodes)==="agent" && <WeightPlanner key={weightDraftSignature(form)+":exit"} members={form.outNodeId||[]} nodes={nodes} disabled={submitLoading} onApply={result=>setForm(prev=>applyWeightPlan(prev,{role:"exit",index:0},weightDraftSignature(form),result,Date.now()))}/>}
-                            </div>}
+                            {isHopWeight(form.outNodeId?.[0]?.strategy) && (
+                              <div className="rounded-lg border border-divider p-3 space-y-2">
+                                <p className="text-xs text-default-600">
+                                  按节点设置权重（1–1000），仅支持本地
+                                  Agent；不迁移已建立的连接。
+                                </p>
+                                {(form.outNodeId || [])
+                                  .filter((n) => n.nodeId > 0)
+                                  .map((n) => (
+                                    <Input
+                                      key={n.nodeId}
+                                      label={`${nodes.find((x) => x.id === n.nodeId)?.name ?? n.nodeId} 权重`}
+                                      max="1000"
+                                      min="1"
+                                      size="sm"
+                                      type="number"
+                                      value={hopWeightValue(n.strategy)}
+                                      onChange={(e) =>
+                                        setForm((prev) => ({
+                                          ...prev,
+                                          outNodeId: (prev.outNodeId || []).map(
+                                            (x) =>
+                                              x.nodeId === n.nodeId
+                                                ? {
+                                                    ...x,
+                                                    strategy:
+                                                      "w:" + e.target.value,
+                                                  }
+                                                : x,
+                                          ),
+                                        }))
+                                      }
+                                    />
+                                  ))}
+                                {getTunnelForwardMode(form.inNodeId, nodes) ===
+                                  "agent" && (
+                                  <WeightPlanner
+                                    key={weightDraftSignature(form) + ":exit"}
+                                    disabled={submitLoading}
+                                    members={form.outNodeId || []}
+                                    nodes={nodes}
+                                    onApply={(result) =>
+                                      setForm((prev) =>
+                                        applyWeightPlan(
+                                          prev,
+                                          { role: "exit", index: 0 },
+                                          weightDraftSignature(form),
+                                          result,
+                                          Date.now(),
+                                        ),
+                                      )
+                                    }
+                                  />
+                                )}
+                              </div>
+                            )}
 
                             {/* 连接IP - 出口节点 */}
                             <Select
@@ -3105,7 +3306,10 @@ export default function TunnelPage() {
                                   : "按出口节点共同可用IP选择，留空使用默认"
                               }
                               isDisabled={
-                                (form.outNodeId||[]).some(n=>!!n.dialIp) || selectedOutNodeIds.length === 0 ||
+                                (form.outNodeId || []).some(
+                                  (n) => !!n.dialIp,
+                                ) ||
+                                selectedOutNodeIds.length === 0 ||
                                 commonOutIpOptions.length === 0 ||
                                 isMultiExit
                               }
@@ -3170,8 +3374,48 @@ export default function TunnelPage() {
                                 <SelectItem key={ip}>{ip}</SelectItem>
                               ))}
                             </Select>
-                            {selectedOutNodeIds.length === 1 && !(form.outNodeId||[]).some(n=>!!n.dialIp) && <LinePoolPicker key={selectedOutNodeIds[0]} nodeId={selectedOutNodeIds[0]} allowed={commonOutIpOptions} onApply={ip=>setForm(prev=>({...prev,outNodeId:(prev.outNodeId||[]).map(n=>({...n,connectIp:ip}))}))}/>}
-{(form.outNodeId||[]).filter(n=>n.nodeId>0).map(n=><NatEndpointPicker key={n.nodeId} nodeId={n.nodeId} name={nodes.find(x=>x.id===n.nodeId)?.name??String(n.nodeId)} current={n} onApply={(patch:NatPatch)=>setForm(prev=>({...prev,outNodeId:(prev.outNodeId||[]).map(x=>x.nodeId===n.nodeId?{...x,...patch}:x)}))}/>)}
+                            {selectedOutNodeIds.length === 1 &&
+                              !(form.outNodeId || []).some(
+                                (n) => !!n.dialIp,
+                              ) && (
+                                <LinePoolPicker
+                                  key={selectedOutNodeIds[0]}
+                                  allowed={commonOutIpOptions}
+                                  nodeId={selectedOutNodeIds[0]}
+                                  onApply={(ip) =>
+                                    setForm((prev) => ({
+                                      ...prev,
+                                      outNodeId: (prev.outNodeId || []).map(
+                                        (n) => ({ ...n, connectIp: ip }),
+                                      ),
+                                    }))
+                                  }
+                                />
+                              )}
+                            {(form.outNodeId || [])
+                              .filter((n) => n.nodeId > 0)
+                              .map((n) => (
+                                <NatEndpointPicker
+                                  key={n.nodeId}
+                                  current={n}
+                                  name={
+                                    nodes.find((x) => x.id === n.nodeId)
+                                      ?.name ?? String(n.nodeId)
+                                  }
+                                  nodeId={n.nodeId}
+                                  onApply={(patch: NatPatch) =>
+                                    setForm((prev) => ({
+                                      ...prev,
+                                      outNodeId: (prev.outNodeId || []).map(
+                                        (x) =>
+                                          x.nodeId === n.nodeId
+                                            ? { ...x, ...patch }
+                                            : x,
+                                      ),
+                                    }))
+                                  }
+                                />
+                              ))}
                           </>
                         );
                       })()}

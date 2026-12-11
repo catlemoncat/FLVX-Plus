@@ -1,4 +1,5 @@
 import type { ThemePackage } from "../types";
+
 import defaultTheme from "../default";
 
 // Original FLVX branding and licensing stay intact. This is a local visual theme.
@@ -11,15 +12,26 @@ const opsConsole: ThemePackage = {
   tokens: {
     light: {
       ...defaultTheme.tokens?.light,
-      "--background": "#f1f5fa", "--foreground": "#14243b",
-      "--content1": "#ffffff", "--border": "#dce5ef", "--divider": "#e3eaf2",
-      "--primary": "#2459ce", "--secondary": "#0f766e", "--ring": "#6395f0",
+      "--background": "#f1f5fa",
+      "--foreground": "#14243b",
+      "--content1": "#ffffff",
+      "--border": "#dce5ef",
+      "--divider": "#e3eaf2",
+      "--primary": "#2459ce",
+      "--secondary": "#0f766e",
+      "--ring": "#6395f0",
     },
     dark: {
       ...defaultTheme.tokens?.dark,
-      "--background": "#0a1424", "--foreground": "#e8eef8",
-      "--content1": "#132237", "--border": "#2b3c53", "--divider": "#2b3c53",
-      "--primary": "#83b0ff", "--primary-foreground": "#10213a", "--secondary": "#5eead4", "--ring": "#83b0ff",
+      "--background": "#0a1424",
+      "--foreground": "#e8eef8",
+      "--content1": "#132237",
+      "--border": "#2b3c53",
+      "--divider": "#2b3c53",
+      "--primary": "#83b0ff",
+      "--primary-foreground": "#10213a",
+      "--secondary": "#5eead4",
+      "--ring": "#83b0ff",
     },
   },
   css: `
@@ -41,4 +53,5 @@ const opsConsole: ThemePackage = {
     @media (prefers-reduced-motion: reduce) { .flvx-ops-shell *, .flvx-ops-shell *::before { scroll-behavior: auto !important; transition-duration: 0.01ms !important; } }
   `,
 };
+
 export default opsConsole;

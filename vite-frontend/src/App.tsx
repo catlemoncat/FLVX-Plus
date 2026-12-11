@@ -5,40 +5,56 @@ import {
   useNavigate,
   Navigate,
 } from "react-router-dom";
-import { useEffect } from "react";
+import { Suspense, lazy, useEffect } from "react";
 import { AnimatePresence } from "framer-motion";
 
-import IndexPage from "@/pages/index";
-import ChangePasswordPage from "@/pages/change-password";
-import DashboardPage from "@/pages/dashboard";
-import MonitorPage from "@/pages/monitor";
-import ForwardPage from "@/pages/forward";
-import TunnelPage from "@/pages/tunnel";
-import NodePage from "@/pages/node";
-import UserPage from "@/pages/user";
-import GroupPage from "@/pages/group";
-import ProfilePage from "@/pages/profile";
-import LimitPage from "@/pages/limit";
-import ConfigPage from "@/pages/config";
-import PanelSharingPage from "@/pages/panel-sharing";
-import TopologyPage from "@/pages/topology";
 import AdminLayout from "@/layouts/admin";
 import H5Layout from "@/layouts/h5";
 import H5SimpleLayout from "@/layouts/h5-simple";
-import { isLoggedIn } from "@/utils/auth";
+import { PageLoadingState } from "@/components/page-state";
+import { isAdmin, isLoggedIn } from "@/utils/auth";
 import { siteConfig, updateSiteConfig } from "@/config/site";
 import { useH5Mode } from "@/hooks/useH5Mode";
-import { SESSION_UPDATED_EVENT, getPasswordChangeRequired, SESSION_STORAGE_KEYS } from "@/utils/session";
+import {
+  SESSION_UPDATED_EVENT,
+  getPasswordChangeRequired,
+  SESSION_STORAGE_KEYS,
+} from "@/utils/session";
 import { useThemeContext } from "@/themes/context";
+
+// Pages are split into their own chunks so the login screen does not pay for
+// the whole admin bundle; layouts stay eager because every protected route
+// needs one of them anyway.
+const IndexPage = lazy(() => import("@/pages/index"));
+const ChangePasswordPage = lazy(() => import("@/pages/change-password"));
+const DashboardPage = lazy(() => import("@/pages/dashboard"));
+const MonitorPage = lazy(() => import("@/pages/monitor"));
+const ForwardPage = lazy(() => import("@/pages/forward"));
+const TunnelPage = lazy(() => import("@/pages/tunnel"));
+const NodePage = lazy(() => import("@/pages/node"));
+const UserPage = lazy(() => import("@/pages/user"));
+const GroupPage = lazy(() => import("@/pages/group"));
+const ProfilePage = lazy(() => import("@/pages/profile"));
+const LimitPage = lazy(() => import("@/pages/limit"));
+const ConfigPage = lazy(() => import("@/pages/config"));
+const PanelSharingPage = lazy(() => import("@/pages/panel-sharing"));
+const TopologyPage = lazy(() => import("@/pages/topology"));
+
+const RouteFallback = () => (
+  <PageLoadingState className="min-h-[50vh]" message="页面加载中..." />
+);
 
 const ProtectedRoute = ({
   children,
   useSimpleLayout = false,
   skipLayout = false,
+  requireAdmin = false,
 }: {
   children: React.ReactNode;
   useSimpleLayout?: boolean;
   skipLayout?: boolean;
+  /** Admin-only page: non-admin sessions are sent back to the dashboard. */
+  requireAdmin?: boolean;
 }) => {
   const isH5 = useH5Mode();
   const location = useLocation();
@@ -50,6 +66,13 @@ const ProtectedRoute = ({
 
   if (getPasswordChangeRequired() && location.pathname !== "/change-password") {
     return <Navigate replace to="/change-password" />;
+  }
+
+  // Role comes from the signed JWT claim (role_id 0 = admin), the same check
+  // the admin pages themselves use. The backend enforces this independently;
+  // the redirect only keeps non-admins off pages that would show them errors.
+  if (requireAdmin && !isAdmin()) {
+    return <Navigate replace to="/dashboard" />;
   }
 
   // 如果跳过布局，直接返回子组件
@@ -72,12 +95,20 @@ const LoginRoute = () => {
   useEffect(() => {
     if (authenticated) {
       // 使用 React Router 导航，避免无限跳转
-      navigate(getPasswordChangeRequired() ? "/change-password" : "/dashboard", { replace: true });
+      navigate(
+        getPasswordChangeRequired() ? "/change-password" : "/dashboard",
+        { replace: true },
+      );
     }
   }, [authenticated, navigate]);
 
   if (authenticated) {
-    return <Navigate replace to={getPasswordChangeRequired() ? "/change-password" : "/dashboard"} />;
+    return (
+      <Navigate
+        replace
+        to={getPasswordChangeRequired() ? "/change-password" : "/dashboard"}
+      />
+    );
   }
 
   return <IndexPage />;
@@ -102,8 +133,10 @@ function App() {
     };
 
     const handleStorage = (event: StorageEvent) => {
-      if (event.key === null || event.key === SESSION_STORAGE_KEYS.token) handleSessionUpdate();
+      if (event.key === null || event.key === SESSION_STORAGE_KEYS.token)
+        handleSessionUpdate();
     };
+
     window.addEventListener("storage", handleStorage);
     window.addEventListener(SESSION_UPDATED_EVENT, handleSessionUpdate);
 
@@ -133,9 +166,11 @@ function App() {
           customBg.startsWith("/") ||
           customBg.startsWith("blob:")
         ) {
+          // Quote the URL and strip characters that could terminate the
+          // string, so an admin-entered value cannot inject further CSS.
           document.documentElement.style.setProperty(
             "--custom-bg-image",
-            `url(${customBg})`,
+            `url("${customBg.replace(/["\\\n\r]/g, "")}")`,
           );
           document.documentElement.style.setProperty(
             "--custom-bg-color",
@@ -191,113 +226,116 @@ function App() {
 
   return (
     <AnimatePresence mode="wait">
-      <Routes key={location.pathname} location={location}>
-        <Route element={<LoginRoute />} path="/" />
-        <Route
-          element={
-            <ProtectedRoute skipLayout={true}>
-              <ChangePasswordPage />
-            </ProtectedRoute>
-          }
-          path="/change-password"
-        />
-        <Route
-          element={
-            <ProtectedRoute>
-              <DashboardPage />
-            </ProtectedRoute>
-          }
-          path="/dashboard"
-        />
-        <Route
-          element={
-            <ProtectedRoute>
-              <MonitorPage />
-            </ProtectedRoute>
-          }
-          path="/monitor"
-        />
-        <Route
-          element={
-            <ProtectedRoute>
-              <ForwardPage />
-            </ProtectedRoute>
-          }
-          path="/forward"
-        />
-        <Route
-          element={
-            <ProtectedRoute>
-              <TunnelPage />
-            </ProtectedRoute>
-          }
-          path="/tunnel"
-        />
-        <Route
-          element={
-            <ProtectedRoute>
-              <TopologyPage />
-            </ProtectedRoute>
-          }
-          path="/topology"
-        />
-        <Route
-          element={
-            <ProtectedRoute>
-              <NodePage />
-            </ProtectedRoute>
-          }
-          path="/node"
-        />
-        <Route
-          element={
-            <ProtectedRoute useSimpleLayout={true}>
-              <UserPage />
-            </ProtectedRoute>
-          }
-          path="/user"
-        />
-        <Route
-          element={
-            <ProtectedRoute useSimpleLayout={true}>
-              <GroupPage />
-            </ProtectedRoute>
-          }
-          path="/group"
-        />
-        <Route
-          element={
-            <ProtectedRoute>
-              <ProfilePage />
-            </ProtectedRoute>
-          }
-          path="/profile"
-        />
-        <Route
-          element={
-            <ProtectedRoute useSimpleLayout={true}>
-              <LimitPage />
-            </ProtectedRoute>
-          }
-          path="/limit"
-        />
-        <Route
-          element={
-            <ProtectedRoute>
-              <ConfigPage />
-            </ProtectedRoute>
-          }
-          path="/config"
-        />
-        <Route
-          element={
-            <ProtectedRoute useSimpleLayout={true}>
-              <PanelSharingPage />
-            </ProtectedRoute>
-          }
-          path="/panel-sharing"
-        />
-      </Routes>
+      {/* Keyed on the path so AnimatePresence still sees one child per route. */}
+      <Suspense key={location.pathname} fallback={<RouteFallback />}>
+        <Routes location={location}>
+          <Route element={<LoginRoute />} path="/" />
+          <Route
+            element={
+              <ProtectedRoute skipLayout={true}>
+                <ChangePasswordPage />
+              </ProtectedRoute>
+            }
+            path="/change-password"
+          />
+          <Route
+            element={
+              <ProtectedRoute>
+                <DashboardPage />
+              </ProtectedRoute>
+            }
+            path="/dashboard"
+          />
+          <Route
+            element={
+              <ProtectedRoute>
+                <MonitorPage />
+              </ProtectedRoute>
+            }
+            path="/monitor"
+          />
+          <Route
+            element={
+              <ProtectedRoute>
+                <ForwardPage />
+              </ProtectedRoute>
+            }
+            path="/forward"
+          />
+          <Route
+            element={
+              <ProtectedRoute>
+                <TunnelPage />
+              </ProtectedRoute>
+            }
+            path="/tunnel"
+          />
+          <Route
+            element={
+              <ProtectedRoute>
+                <TopologyPage />
+              </ProtectedRoute>
+            }
+            path="/topology"
+          />
+          <Route
+            element={
+              <ProtectedRoute>
+                <NodePage />
+              </ProtectedRoute>
+            }
+            path="/node"
+          />
+          <Route
+            element={
+              <ProtectedRoute requireAdmin useSimpleLayout={true}>
+                <UserPage />
+              </ProtectedRoute>
+            }
+            path="/user"
+          />
+          <Route
+            element={
+              <ProtectedRoute requireAdmin useSimpleLayout={true}>
+                <GroupPage />
+              </ProtectedRoute>
+            }
+            path="/group"
+          />
+          <Route
+            element={
+              <ProtectedRoute>
+                <ProfilePage />
+              </ProtectedRoute>
+            }
+            path="/profile"
+          />
+          <Route
+            element={
+              <ProtectedRoute requireAdmin useSimpleLayout={true}>
+                <LimitPage />
+              </ProtectedRoute>
+            }
+            path="/limit"
+          />
+          <Route
+            element={
+              <ProtectedRoute requireAdmin>
+                <ConfigPage />
+              </ProtectedRoute>
+            }
+            path="/config"
+          />
+          <Route
+            element={
+              <ProtectedRoute requireAdmin useSimpleLayout={true}>
+                <PanelSharingPage />
+              </ProtectedRoute>
+            }
+            path="/panel-sharing"
+          />
+        </Routes>
+      </Suspense>
     </AnimatePresence>
   );
 }

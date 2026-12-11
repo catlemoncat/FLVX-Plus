@@ -106,7 +106,8 @@ const ROLE_TEXT: Record<NodeRole, string> = {
   exit: "出口",
 };
 
-const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
+const clamp = (v: number, min: number, max: number) =>
+  Math.min(max, Math.max(min, v));
 
 /** 指针已经抬起（或合成事件）时 setPointerCapture 会抛错，忽略即可。 */
 function capturePointer(el: Element, pointerId: number) {
@@ -147,7 +148,8 @@ function formatRate(bytesPerSecond?: number) {
   return `${formatTraffic(bytesPerSecond).replace(/\s+/g, "")}/s`;
 }
 
-const forwardFlow = (f: ForwardApiItem) => Number(f.inFlow || 0) + Number(f.outFlow || 0);
+const forwardFlow = (f: ForwardApiItem) =>
+  Number(f.inFlow || 0) + Number(f.outFlow || 0);
 
 const LAYOUT_SYNC_TEXT: Record<LayoutSync, string> = {
   loading: "布局读取中",
@@ -176,7 +178,8 @@ export default function TopologyPage() {
   const [tunnelFilter, setTunnelFilter] = useState("");
   const [userFilter, setUserFilter] = useState("");
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set());
-  const [overrides, setOverrides] = useState<TopologyPositions>(readStoredLayout);
+  const [overrides, setOverrides] =
+    useState<TopologyPositions>(readStoredLayout);
   const [layoutSync, setLayoutSync] = useState<LayoutSync>("loading");
   const [view, setView] = useState<View>({ x: 0, y: 0, k: 1 });
   const [viewSize, setViewSize] = useState({ w: 0, h: 0 });
@@ -188,7 +191,9 @@ export default function TopologyPage() {
   const viewportRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<DragState | null>(null);
   const fittedRef = useRef(false);
-  const sampleRef = useRef<{ at: number; flows: Map<number, number> } | null>(null);
+  const sampleRef = useRef<{ at: number; flows: Map<number, number> } | null>(
+    null,
+  );
   const overridesRef = useRef(overrides);
   const saveTimerRef = useRef<number | null>(null);
   const frameRef = useRef<number | null>(null);
@@ -213,7 +218,9 @@ export default function TopologyPage() {
       const f = Array.isArray(data.forwards) ? data.forwards : [];
       // 实时速率 = 两次同步之间的累计流量差 / 时间差
       const now = Date.now();
-      const flows = new Map(f.map((item) => [Number(item.id), forwardFlow(item)]));
+      const flows = new Map(
+        f.map((item) => [Number(item.id), forwardFlow(item)]),
+      );
       const prev = sampleRef.current;
 
       if (prev && now - prev.at >= MIN_RATE_WINDOW_MS) {
@@ -307,7 +314,8 @@ export default function TopologyPage() {
         const res = await saveTopologyLayout(positions);
 
         setLayoutSync(res.code === 0 ? "server" : "local");
-        if (res.code !== 0) toast.error(res.msg || "布局保存到服务器失败，已保存在本机");
+        if (res.code !== 0)
+          toast.error(res.msg || "布局保存到服务器失败，已保存在本机");
       } catch {
         setLayoutSync("local");
       }
@@ -350,7 +358,10 @@ export default function TopologyPage() {
 
     for (const f of forwards) {
       if (f.userId === undefined || f.userId === null) continue;
-      map.set(String(f.userId), String(f.userName || `用户 #${String(f.userId)}`));
+      map.set(
+        String(f.userId),
+        String(f.userName || `用户 #${String(f.userId)}`),
+      );
     }
 
     return [...map.entries()]
@@ -371,7 +382,17 @@ export default function TopologyPage() {
         expandedGroups,
         includeStandby: isAdmin && !filterActive,
       }),
-    [visibleForwards, tunnels, nodes, quality, showTargets, rates, expandedGroups, isAdmin, filterActive],
+    [
+      visibleForwards,
+      tunnels,
+      nodes,
+      quality,
+      showTargets,
+      rates,
+      expandedGroups,
+      isAdmin,
+      filterActive,
+    ],
   );
   const tunnelById = useMemo(
     () => new Map(tunnels.map((t) => [Number(t.id), t])),
@@ -401,7 +422,11 @@ export default function TopologyPage() {
 
       merged.set(
         key,
-        prev && prev.x === x && prev.y === y && prev.w === box.w && prev.h === box.h
+        prev &&
+          prev.x === x &&
+          prev.y === y &&
+          prev.w === box.w &&
+          prev.h === box.h
           ? prev
           : { ...box, x, y },
       );
@@ -532,7 +557,11 @@ export default function TopologyPage() {
   /** 小地图点击：把画布中心移到该处。 */
   const centerOn = useCallback(
     (wx: number, wy: number) => {
-      setView((v) => ({ ...v, x: viewSize.w / 2 - wx * v.k, y: viewSize.h / 2 - wy * v.k }));
+      setView((v) => ({
+        ...v,
+        x: viewSize.w / 2 - wx * v.k,
+        y: viewSize.h / 2 - wy * v.k,
+      }));
     },
     [viewSize],
   );
@@ -587,7 +616,9 @@ export default function TopologyPage() {
 
   const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
-    const target = (event.target as HTMLElement).closest<HTMLElement>("[data-node-key]");
+    const target = (event.target as HTMLElement).closest<HTMLElement>(
+      "[data-node-key]",
+    );
 
     if (target) {
       const key = target.dataset.nodeKey!;
@@ -604,9 +635,9 @@ export default function TopologyPage() {
         moved: false,
       };
     } else {
-      const edgeEl = (event.target as Element).closest<HTMLElement | SVGElement>(
-        "[data-edge-key]",
-      );
+      const edgeEl = (event.target as Element).closest<
+        HTMLElement | SVGElement
+      >("[data-edge-key]");
 
       dragRef.current = {
         mode: "pan",
@@ -621,7 +652,11 @@ export default function TopologyPage() {
     capturePointer(event.currentTarget, event.pointerId);
   };
 
-  const nodePosition = (drag: Extract<DragState, { mode: "node" }>, cx: number, cy: number) => ({
+  const nodePosition = (
+    drag: Extract<DragState, { mode: "node" }>,
+    cx: number,
+    cy: number,
+  ) => ({
     x: Math.round(drag.ox + (cx - drag.sx) / view.k),
     y: Math.round(drag.oy + (cy - drag.sy) / view.k),
   });
@@ -636,11 +671,15 @@ export default function TopologyPage() {
     if (!drag.moved && Math.abs(dx) + Math.abs(dy) < 4) return;
     drag.moved = true;
     if (drag.mode === "pan") {
-      scheduleFrame(() => setView((v) => ({ ...v, x: drag.ox + dx, y: drag.oy + dy })));
+      scheduleFrame(() =>
+        setView((v) => ({ ...v, x: drag.ox + dx, y: drag.oy + dy })),
+      );
     } else {
       const pos = nodePosition(drag, event.clientX, event.clientY);
 
-      scheduleFrame(() => setOverrides((prev) => ({ ...prev, [drag.key]: pos })));
+      scheduleFrame(() =>
+        setOverrides((prev) => ({ ...prev, [drag.key]: pos })),
+      );
     }
   };
 
@@ -662,7 +701,9 @@ export default function TopologyPage() {
         persistLayout(next);
       } else {
         setSelection((s) =>
-          s?.type === "node" && s.id === drag.key ? null : { type: "node", id: drag.key },
+          s?.type === "node" && s.id === drag.key
+            ? null
+            : { type: "node", id: drag.key },
         );
       }
     } else if (drag.moved) {
@@ -695,7 +736,9 @@ export default function TopologyPage() {
         : await resumeForwardService(id);
 
       if (res.code === 0) {
-        toast.success(running ? `已暂停「${forward.name}」` : `已恢复「${forward.name}」`);
+        toast.success(
+          running ? `已暂停「${forward.name}」` : `已恢复「${forward.name}」`,
+        );
         await load(true);
       } else {
         toast.error(res.msg || "操作失败");
@@ -715,7 +758,9 @@ export default function TopologyPage() {
       ...graph.standby,
     ];
     const online = allNodes.filter((n) => n.online).length;
-    const running = visibleForwards.filter((f) => Number(f.status) === 1).length;
+    const running = visibleForwards.filter(
+      (f) => Number(f.status) === 1,
+    ).length;
     const links = [...graph.edges.values()].filter((e) => !e.toTarget).length;
     let totalRate = 0;
 
@@ -749,7 +794,8 @@ export default function TopologyPage() {
       : undefined;
   const selectedEdge =
     selection?.type === "edge" ? graph.edges.get(selection.id) : undefined;
-  const dim = (key: string) => (highlight && !highlight.nodeKeys.has(key) ? 0.22 : 1);
+  const dim = (key: string) =>
+    highlight && !highlight.nodeKeys.has(key) ? 0.22 : 1;
   const edgeList = [...graph.edges.values()];
   const nodeList = [...graph.nodes.values()];
 
@@ -768,7 +814,8 @@ export default function TopologyPage() {
             ) : null}
           </h1>
           <p className="text-xs text-default-500">
-            根据转发规则自动生成 · 每 {POLL_MS / 1000} 秒同步 · 最后同步 {formatTime(lastSync)}
+            根据转发规则自动生成 · 每 {POLL_MS / 1000} 秒同步 · 最后同步{" "}
+            {formatTime(lastSync)}
             <span
               className={layoutSync === "local" ? "text-warning" : undefined}
               title={
@@ -784,9 +831,15 @@ export default function TopologyPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          <StatChip label="节点在线" value={`${stats.online}/${stats.nodeCount}`} />
+          <StatChip
+            label="节点在线"
+            value={`${stats.online}/${stats.nodeCount}`}
+          />
           <StatChip label="链路" value={String(stats.links)} />
-          <StatChip label="规则运行" value={`${stats.running}/${visibleForwards.length}`} />
+          <StatChip
+            label="规则运行"
+            value={`${stats.running}/${visibleForwards.length}`}
+          />
           {isAdmin && !filterActive ? (
             <StatChip label="待命节点" value={String(graph.standby.length)} />
           ) : null}
@@ -874,7 +927,11 @@ export default function TopologyPage() {
                 willChange: "transform",
               }}
             >
-              <svg className="pointer-events-none absolute left-0 top-0 overflow-visible" height="1" width="1">
+              <svg
+                className="pointer-events-none absolute left-0 top-0 overflow-visible"
+                height="1"
+                width="1"
+              >
                 <defs>
                   <style>{`@keyframes flvx-flow { to { stroke-dashoffset: -24; } }`}</style>
                   {Object.entries(EDGE_COLORS).map(([id, color]) => (
@@ -917,8 +974,12 @@ export default function TopologyPage() {
                       a={a}
                       b={b}
                       edge={edge}
-                      faded={Boolean(highlight && !highlight.edgeKeys.has(edge.key))}
-                      picked={selection?.type === "edge" && selection.id === edge.key}
+                      faded={Boolean(
+                        highlight && !highlight.edgeKeys.has(edge.key),
+                      )}
+                      picked={
+                        selection?.type === "edge" && selection.id === edge.key
+                      }
                       width={edgeWidth(edge)}
                     />
                   );
@@ -928,7 +989,10 @@ export default function TopologyPage() {
               {baseLayout.divider ? (
                 <div
                   className="pointer-events-none absolute -translate-y-1/2 whitespace-nowrap rounded-full border border-[#2a3b52] bg-[#0a111c] px-3 py-1 text-[11px] tracking-wide text-slate-400"
-                  style={{ left: baseLayout.divider.x1 + 24, top: baseLayout.divider.y }}
+                  style={{
+                    left: baseLayout.divider.x1 + 24,
+                    top: baseLayout.divider.y,
+                  }}
                 >
                   未加入链路的待命节点 · {graph.standby.length}
                 </div>
@@ -946,8 +1010,12 @@ export default function TopologyPage() {
                     a={a}
                     b={b}
                     edge={edge}
-                    faded={Boolean(highlight && !highlight.edgeKeys.has(edge.key))}
-                    picked={selection?.type === "edge" && selection.id === edge.key}
+                    faded={Boolean(
+                      highlight && !highlight.edgeKeys.has(edge.key),
+                    )}
+                    picked={
+                      selection?.type === "edge" && selection.id === edge.key
+                    }
                   />
                 );
               })}
@@ -962,7 +1030,9 @@ export default function TopologyPage() {
                     hideIp={!isAdmin}
                     node={node}
                     opacity={dim(node.key)}
-                    selected={selection?.type === "node" && selection.id === node.key}
+                    selected={
+                      selection?.type === "node" && selection.id === node.key
+                    }
                   />
                 ) : null;
               })}
@@ -977,7 +1047,9 @@ export default function TopologyPage() {
                     hideIp={!isAdmin}
                     node={node}
                     opacity={highlight ? dim(node.key) : 0.82}
-                    selected={selection?.type === "node" && selection.id === node.key}
+                    selected={
+                      selection?.type === "node" && selection.id === node.key
+                    }
                   />
                 ) : null;
               })}
@@ -990,7 +1062,11 @@ export default function TopologyPage() {
           ) : error && !forwards.length && !nodes.length ? (
             <Overlay>
               {error}
-              <button className="mt-3 text-cyan-300 underline-offset-2 hover:underline" type="button" onClick={() => void load()}>
+              <button
+                className="mt-3 text-cyan-300 underline-offset-2 hover:underline"
+                type="button"
+                onClick={() => void load()}
+              >
                 重试
               </button>
             </Overlay>
@@ -1013,7 +1089,8 @@ export default function TopologyPage() {
                   </>
                 ) : (
                   <>
-                    {isAdmin ? "还没有转发规则" : "你还没有转发规则"}，创建后链路会自动出现在画布中。
+                    {isAdmin ? "还没有转发规则" : "你还没有转发规则"}
+                    ，创建后链路会自动出现在画布中。
                     <button
                       className="ml-2 text-cyan-300 hover:underline"
                       type="button"
@@ -1061,18 +1138,23 @@ export default function TopologyPage() {
 
           {/* 图例 */}
           <div className="pointer-events-none absolute bottom-3 right-[220px] hidden items-center gap-3 rounded-xl border border-[#24384f] bg-[#0f1a29]/95 px-3 py-2 text-[11px] text-slate-400 shadow-lg min-[1500px]:flex">
-            <Legend color={EDGE_COLORS.active} dashed text="运行中" />
-            <Legend color={EDGE_COLORS.slow} dashed text="延迟/丢包偏高" />
-            <Legend color={EDGE_COLORS.idle} dashed text="已暂停" />
-            <Legend color={EDGE_COLORS.error} dashed text="异常/离线" />
+            <Legend dashed color={EDGE_COLORS.active} text="运行中" />
+            <Legend dashed color={EDGE_COLORS.slow} text="延迟/丢包偏高" />
+            <Legend dashed color={EDGE_COLORS.idle} text="已暂停" />
+            <Legend dashed color={EDGE_COLORS.error} text="异常/离线" />
           </div>
 
           {/* 选中节点 / 目标 / 连线的详情与操作 */}
           {selectedNode?.members ? (
-            <DetailCard title={selectedNode.name} onClose={() => setSelection(null)}>
+            <DetailCard
+              title={selectedNode.name}
+              onClose={() => setSelection(null)}
+            >
               <div className="text-[11px] text-slate-400">
-                {graph.nodes.get(selectedNode.groupFrom ?? "")?.name ?? "该节点"} 后面还有{" "}
-                {selectedNode.members.length} 个目标地址，已折叠以免画布过挤。
+                {graph.nodes.get(selectedNode.groupFrom ?? "")?.name ??
+                  "该节点"}{" "}
+                后面还有 {selectedNode.members.length}{" "}
+                个目标地址，已折叠以免画布过挤。
               </div>
               <div className="mt-2 max-h-[150px] space-y-0.5 overflow-y-auto font-mono text-[11px] text-slate-300">
                 {selectedNode.members.slice(0, 60).map((m) => (
@@ -1081,10 +1163,15 @@ export default function TopologyPage() {
                   </div>
                 ))}
                 {selectedNode.members.length > 60 ? (
-                  <div className="text-slate-500">… 共 {selectedNode.members.length} 个</div>
+                  <div className="text-slate-500">
+                    … 共 {selectedNode.members.length} 个
+                  </div>
                 ) : null}
               </div>
-              <TrafficRows rate={selectedNode.rate} traffic={selectedNode.traffic} />
+              <TrafficRows
+                rate={selectedNode.rate}
+                traffic={selectedNode.traffic}
+              />
               <div className="mt-3 flex gap-2">
                 <ActionButton
                   icon={<Layers size={12} />}
@@ -1096,30 +1183,44 @@ export default function TopologyPage() {
             </DetailCard>
           ) : selectedNode ? (
             <DetailCard
-              title={selectedNode.kind === "target" ? "目标地址" : selectedNode.name}
+              title={
+                selectedNode.kind === "target" ? "目标地址" : selectedNode.name
+              }
               onClose={() => setSelection(null)}
             >
               <div className="space-y-1 font-mono text-[11px] text-slate-400">
                 {selectedNode.kind === "target" ? (
                   <div className="text-slate-200">{selectedNode.name}</div>
                 ) : !isAdmin ? (
-                  <div className="font-sans">节点 #{selectedNode.nodeId} · 由管理员维护</div>
+                  <div className="font-sans">
+                    节点 #{selectedNode.nodeId} · 由管理员维护
+                  </div>
                 ) : selectedNode.ips.length ? (
                   selectedNode.ips.map((ip) => <div key={ip}>{ip}</div>)
                 ) : (
                   <div>未上报 IP</div>
                 )}
-                {selectedNode.version ? <div>版本 {selectedNode.version}</div> : null}
+                {selectedNode.version ? (
+                  <div>版本 {selectedNode.version}</div>
+                ) : null}
               </div>
-              <TrafficRows rate={selectedNode.rate} traffic={selectedNode.traffic} />
+              <TrafficRows
+                rate={selectedNode.rate}
+                traffic={selectedNode.traffic}
+              />
               <div className="mt-2 text-[11px] text-slate-400">
-                承载 {selectedNode.forwardIds.size} 条规则 · {selectedNode.tunnelIds.size} 条隧道
+                承载 {selectedNode.forwardIds.size} 条规则 ·{" "}
+                {selectedNode.tunnelIds.size} 条隧道
               </div>
-              {isAdmin && selectedNode.kind === "node" && selectedNode.nodeId ? (
+              {isAdmin &&
+              selectedNode.kind === "node" &&
+              selectedNode.nodeId ? (
                 <div className="mt-3 flex gap-2">
                   <ActionButton
                     icon={<Pencil size={12} />}
-                    onClick={() => navigate(focusLink("/node", selectedNode.nodeId!, "edit"))}
+                    onClick={() =>
+                      navigate(focusLink("/node", selectedNode.nodeId!, "edit"))
+                    }
                   >
                     编辑节点
                   </ActionButton>
@@ -1154,7 +1255,10 @@ export default function TopologyPage() {
                   <span>丢包 {Number(selectedEdge.loss.toFixed(1))}%</span>
                 ) : null}
               </div>
-              <TrafficRows rate={selectedEdge.rate} traffic={selectedEdge.traffic} />
+              <TrafficRows
+                rate={selectedEdge.rate}
+                traffic={selectedEdge.traffic}
+              />
               <div className="mt-2 text-[11px] text-slate-400">
                 {selectedEdge.forwardIds.size} 条规则经过 · 所属隧道：
               </div>
@@ -1177,13 +1281,17 @@ export default function TopologyPage() {
                         <>
                           <IconAction
                             label="诊断隧道"
-                            onClick={() => navigate(focusLink("/tunnel", tid, "diagnose"))}
+                            onClick={() =>
+                              navigate(focusLink("/tunnel", tid, "diagnose"))
+                            }
                           >
                             <Stethoscope size={13} />
                           </IconAction>
                           <IconAction
                             label="编辑隧道"
-                            onClick={() => navigate(focusLink("/tunnel", tid, "edit"))}
+                            onClick={() =>
+                              navigate(focusLink("/tunnel", tid, "edit"))
+                            }
                           >
                             <Pencil size={13} />
                           </IconAction>
@@ -1247,7 +1355,8 @@ export default function TopologyPage() {
               ) : (
                 filteredRules.map((rule) => {
                   const id = String(rule.forward.id);
-                  const active = selection?.type === "rule" && selection.id === id;
+                  const active =
+                    selection?.type === "rule" && selection.id === id;
                   const running = Number(rule.forward.status) === 1;
                   const forwardId = Number(rule.forward.id);
                   const rate = rates.get(forwardId);
@@ -1289,24 +1398,34 @@ export default function TopologyPage() {
                       </div>
                       <div className="mt-1 truncate pl-3.5 text-[11px] text-default-500">
                         {rule.forward.tunnelName || rule.tunnel?.name || "—"}
-                        {isAdmin && rule.forward.userName ? ` · ${rule.forward.userName}` : ""}
+                        {isAdmin && rule.forward.userName
+                          ? ` · ${rule.forward.userName}`
+                          : ""}
                         {running ? "" : " · 已暂停"}
                       </div>
                       <div className="mt-1 line-clamp-2 break-all pl-3.5 font-mono text-[11px] leading-4 text-default-600">
                         {rulePathText(rule, graph)}
                       </div>
                       <div className="mt-1 flex gap-3 pl-3.5 font-mono text-[10.5px] text-default-500">
-                        <span>↑{formatTraffic(Number(rule.forward.inFlow || 0))}</span>
-                        <span>↓{formatTraffic(Number(rule.forward.outFlow || 0))}</span>
+                        <span>
+                          ↑{formatTraffic(Number(rule.forward.inFlow || 0))}
+                        </span>
+                        <span>
+                          ↓{formatTraffic(Number(rule.forward.outFlow || 0))}
+                        </span>
                         {rate !== undefined ? (
-                          <span className="text-primary">{formatRate(rate)}</span>
+                          <span className="text-primary">
+                            {formatRate(rate)}
+                          </span>
                         ) : null}
                       </div>
                       {active ? (
                         <div className="mt-2.5 flex flex-wrap gap-1.5 pl-3.5">
                           <RuleAction
                             disabled={busy}
-                            icon={running ? <Pause size={12} /> : <Play size={12} />}
+                            icon={
+                              running ? <Pause size={12} /> : <Play size={12} />
+                            }
                             onClick={() => void toggleRule(rule.forward)}
                           >
                             {busy ? "处理中…" : running ? "暂停" : "恢复"}
@@ -1314,14 +1433,18 @@ export default function TopologyPage() {
                           <RuleAction
                             icon={<Stethoscope size={12} />}
                             onClick={() =>
-                              navigate(focusLink("/forward", forwardId, "diagnose"))
+                              navigate(
+                                focusLink("/forward", forwardId, "diagnose"),
+                              )
                             }
                           >
                             诊断
                           </RuleAction>
                           <RuleAction
                             icon={<Pencil size={12} />}
-                            onClick={() => navigate(focusLink("/forward", forwardId, "edit"))}
+                            onClick={() =>
+                              navigate(focusLink("/forward", forwardId, "edit"))
+                            }
                           >
                             编辑
                           </RuleAction>
@@ -1362,10 +1485,18 @@ const NodeCard = memo(function NodeCard({
     return (
       <div
         className={`absolute flex cursor-pointer items-center gap-2.5 rounded-xl border border-dashed bg-[#0e1826]/95 px-3.5 shadow-[0_8px_24px_rgba(0,0,0,0.35)] transition-[opacity,box-shadow] ${
-          selected ? "border-sky-300 ring-2 ring-sky-400/40" : "border-[#3a5577] hover:border-sky-400/60"
+          selected
+            ? "border-sky-300 ring-2 ring-sky-400/40"
+            : "border-[#3a5577] hover:border-sky-400/60"
         }`}
         data-node-key={node.key}
-        style={{ left: box.x, top: box.y, width: box.w, height: box.h, opacity }}
+        style={{
+          left: box.x,
+          top: box.y,
+          width: box.w,
+          height: box.h,
+          opacity,
+        }}
         title={`${node.members.slice(0, 12).join("\n")}${
           node.members.length > 12 ? "\n…" : ""
         }\n点击查看并展开`}
@@ -1375,7 +1506,9 @@ const NodeCard = memo(function NodeCard({
         </div>
         <div className="min-w-0">
           <div className="text-[10.5px] text-slate-500">已折叠</div>
-          <div className="truncate text-[12.5px] font-semibold text-slate-100">{node.name}</div>
+          <div className="truncate text-[12.5px] font-semibold text-slate-100">
+            {node.name}
+          </div>
         </div>
       </div>
     );
@@ -1385,10 +1518,18 @@ const NodeCard = memo(function NodeCard({
     return (
       <div
         className={`absolute flex cursor-grab items-center gap-2.5 rounded-xl border border-dashed bg-[#0e1826]/95 px-3.5 shadow-[0_8px_24px_rgba(0,0,0,0.35)] transition-[opacity,box-shadow] active:cursor-grabbing ${
-          selected ? "border-sky-300 ring-2 ring-sky-400/40" : "border-[#2f4560]"
+          selected
+            ? "border-sky-300 ring-2 ring-sky-400/40"
+            : "border-[#2f4560]"
         }`}
         data-node-key={node.key}
-        style={{ left: box.x, top: box.y, width: box.w, height: box.h, opacity }}
+        style={{
+          left: box.x,
+          top: box.y,
+          width: box.w,
+          height: box.h,
+          opacity,
+        }}
         title={node.name}
       >
         <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-sky-400/10 text-sky-300">
@@ -1396,7 +1537,9 @@ const NodeCard = memo(function NodeCard({
         </div>
         <div className="min-w-0">
           <div className="text-[10.5px] text-slate-500">目标地址</div>
-          <div className="truncate font-mono text-[12px] text-slate-200">{node.name}</div>
+          <div className="truncate font-mono text-[12px] text-slate-200">
+            {node.name}
+          </div>
         </div>
       </div>
     );
@@ -1420,18 +1563,26 @@ const NodeCard = memo(function NodeCard({
       data-node-key={node.key}
       style={{ left: box.x, top: box.y, width: box.w, height: box.h, opacity }}
     >
-      <span className={`absolute bottom-3 left-0 top-3 w-[3px] rounded-r-full ${accent}`} />
+      <span
+        className={`absolute bottom-3 left-0 top-3 w-[3px] rounded-r-full ${accent}`}
+      />
       <div className="flex items-center gap-2.5 px-4 pt-3">
         <div
           className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
-            standby ? "bg-slate-500/15 text-slate-400" : "bg-cyan-400/10 text-cyan-300"
+            standby
+              ? "bg-slate-500/15 text-slate-400"
+              : "bg-cyan-400/10 text-cyan-300"
           }`}
         >
           <Server size={16} />
         </div>
         <div className="min-w-0 flex-1">
-          <div className="truncate text-[13.5px] font-semibold text-white">{node.name}</div>
-          <div className="font-mono text-[11px] text-slate-500">#{node.nodeId}</div>
+          <div className="truncate text-[13.5px] font-semibold text-white">
+            {node.name}
+          </div>
+          <div className="font-mono text-[11px] text-slate-500">
+            #{node.nodeId}
+          </div>
         </div>
         <span
           className={`flex items-center gap-1 text-[10.5px] ${
@@ -1453,7 +1604,9 @@ const NodeCard = memo(function NodeCard({
         ) : (
           <>
             <div className="truncate">{node.ips[0] ?? "未上报 IP"}</div>
-            {node.ips[1] ? <div className="truncate text-slate-500">{node.ips[1]}</div> : null}
+            {node.ips[1] ? (
+              <div className="truncate text-slate-500">{node.ips[1]}</div>
+            ) : null}
           </>
         )}
       </div>
@@ -1475,7 +1628,9 @@ const NodeCard = memo(function NodeCard({
           <span className="ml-auto truncate text-[10.5px] text-slate-500">
             {node.forwardIds.size} 条规则
             {node.rate ? (
-              <span className="ml-1 font-mono text-cyan-300/80">· {formatRate(node.rate)}</span>
+              <span className="ml-1 font-mono text-cyan-300/80">
+                · {formatRate(node.rate)}
+              </span>
             ) : null}
           </span>
         ) : node.version ? (
@@ -1623,7 +1778,10 @@ function Minimap({
   const s = Math.min(MINIMAP_W / bw, MINIMAP_H / bh);
   const ox = (MINIMAP_W - bw * s) / 2;
   const oy = (MINIMAP_H - bh * s) / 2;
-  const toMap = (x: number, y: number) => ({ x: ox + (x - minX) * s, y: oy + (y - minY) * s });
+  const toMap = (x: number, y: number) => ({
+    x: ox + (x - minX) * s,
+    y: oy + (y - minY) * s,
+  });
   const vp = toMap(-view.x / view.k, -view.y / view.k);
   const vw = (viewSize.w / view.k) * s;
   const vh = (viewSize.h / view.k) * s;
@@ -1770,7 +1928,9 @@ function TrafficRows({ traffic, rate }: { traffic: number; rate?: number }) {
     <div className="mt-2 grid grid-cols-2 gap-2 border-t border-white/[0.06] pt-2">
       <div>
         <div className="text-[10.5px] text-slate-500">累计流量</div>
-        <div className="font-mono text-[12.5px] text-slate-100">{formatTraffic(traffic)}</div>
+        <div className="font-mono text-[12.5px] text-slate-100">
+          {formatTraffic(traffic)}
+        </div>
       </div>
       <div>
         <div className="text-[10.5px] text-slate-500">实时速率</div>
@@ -1883,7 +2043,15 @@ function CanvasButton({
   );
 }
 
-function Legend({ color, text, dashed }: { color: string; text: string; dashed?: boolean }) {
+function Legend({
+  color,
+  text,
+  dashed,
+}: {
+  color: string;
+  text: string;
+  dashed?: boolean;
+}) {
   return (
     <span className="flex items-center gap-1.5">
       <svg height="6" width="22">

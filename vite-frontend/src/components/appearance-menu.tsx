@@ -21,9 +21,19 @@ const OPTIONS: Array<{
   icon: typeof Sun;
 }> = [
   { value: "light", label: "浅色", hint: "白色侧栏，整页浅色", icon: Sun },
-  { value: "classic", label: "经典", hint: "深蓝侧栏 + 浅色内容区", icon: Palette },
+  {
+    value: "classic",
+    label: "经典",
+    hint: "深蓝侧栏 + 浅色内容区",
+    icon: Palette,
+  },
   { value: "dark", label: "深色", hint: "整页深色", icon: Moon },
-  { value: "system", label: "跟随系统", hint: "按系统设置切换浅色/深色", icon: Monitor },
+  {
+    value: "system",
+    label: "跟随系统",
+    hint: "按系统设置切换浅色/深色",
+    icon: Monitor,
+  },
 ];
 
 /** 顶栏的外观切换菜单：浅色 / 经典 / 深色 / 跟随系统 */
@@ -87,10 +97,16 @@ export function AppearanceMenu({ compact = false }: { compact?: boolean }) {
             >
               <Icon className="mt-0.5 h-4 w-4 shrink-0 text-default-500" />
               <span className="min-w-0 flex-1">
-                <span className="block text-sm text-foreground">{opt.label}</span>
-                <span className="block text-xs text-default-500">{opt.hint}</span>
+                <span className="block text-sm text-foreground">
+                  {opt.label}
+                </span>
+                <span className="block text-xs text-default-500">
+                  {opt.hint}
+                </span>
               </span>
-              {active ? <Check className="mt-0.5 h-4 w-4 shrink-0 text-primary" /> : null}
+              {active ? (
+                <Check className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
+              ) : null}
             </DropdownMenuItem>
           );
         })}

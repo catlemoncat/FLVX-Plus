@@ -27,7 +27,6 @@ React dashboard for FLVX. rolldown-vite + TypeScript + Tailwind v4 + shadcn/radi
 
 - Don't add `Bearer` prefix to auth header.
 - Don't reintroduce `@heroui/*` or `@nextui-org/*` packages.
-- Don't add frontend tests (no test infrastructure).
 - Don't remove `tailwind-theme.pcss` import.
 
 ## Commands
@@ -37,4 +36,5 @@ pnpm install
 pnpm run dev           # http://0.0.0.0:3000
 pnpm run build         # tsc && vite build
 pnpm run lint          # eslint --fix
+pnpm test              # vitest run (unit tests live next to the code: *.test.ts)
 ```

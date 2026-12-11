@@ -5,6 +5,7 @@ import toast from "react-hot-toast";
 
 import App from "./App.tsx";
 import { Provider } from "./provider.tsx";
+import { ErrorBoundary } from "./components/error-boundary.tsx";
 import "@/styles/globals.css";
 
 const updateSW = registerSW({
@@ -41,9 +42,11 @@ const updateSW = registerSW({
 });
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
-  <BrowserRouter>
-    <Provider>
-      <App />
-    </Provider>
-  </BrowserRouter>,
+  <ErrorBoundary>
+    <BrowserRouter>
+      <Provider>
+        <App />
+      </Provider>
+    </BrowserRouter>
+  </ErrorBoundary>,
 );
