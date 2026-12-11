@@ -1,6 +1,3 @@
-  dir=/app/data
-  [ -d "$dir" ] || mkdir -p "$dir"
-
 #!/bin/sh
 # Entrypoint for the panel backend image.
 #
