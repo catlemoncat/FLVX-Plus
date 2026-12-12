@@ -140,9 +140,11 @@ func plusAgentArtifactURL(baseURL, name string) string {
 // plusAgentInstallCommand builds the node install command for the self-hosted
 // distribution. PROXY_ENABLED=false pins install.sh to the panel; the script
 // verifies gost-<arch> against gost-<arch>.sha256 served from the same place.
+// The shebang check keeps an error body (JSON from an outdated panel, an HTML
+// page from a misrouted proxy) from ever being executed as the installer.
 func plusAgentInstallCommand(baseURL, version, serverAddr, secret string) string {
 	base := strings.TrimRight(baseURL, "/")
-	return fmt.Sprintf("curl -fsSL %s -o ./install.sh && chmod +x ./install.sh && PROXY_ENABLED=false DOWNLOAD_BASE_URL=%s VERSION=%s ./install.sh -a %s -s %s",
+	return fmt.Sprintf("curl -fsSL %s -o ./install.sh && head -c 2 ./install.sh | grep -q '^#!' && chmod +x ./install.sh && PROXY_ENABLED=false DOWNLOAD_BASE_URL=%s VERSION=%s ./install.sh -a %s -s %s",
 		plusAgentArtifactURL(base, "install.sh"), base+strings.TrimRight(plusAgentPublicPath, "/"), version, serverAddr, secret)
 }
 

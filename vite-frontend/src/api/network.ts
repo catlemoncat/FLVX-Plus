@@ -69,6 +69,25 @@ function isTokenExpired(response: ApiResponse<unknown>) {
   return Boolean(response) && response.code === 401;
 }
 
+// 后端的鉴权失败（401/403）现在带真实 HTTP 状态码，axios 会把它们当作异常抛出；
+// 响应体仍是标准 {code,msg} 信封，原样交给调用方按 code 处理（如 403 的权限提示）。
+function extractApiEnvelope<T>(error: unknown): ApiResponse<T> | null {
+  if (!axios.isAxiosError(error)) {
+    return null;
+  }
+  const payload = error.response?.data as Partial<ApiResponse<T>> | undefined;
+
+  if (!payload || typeof payload.code !== "number" || payload.code === 0) {
+    return null;
+  }
+
+  return {
+    code: payload.code,
+    msg: typeof payload.msg === "string" ? payload.msg : "请求失败",
+    data: (payload.data ?? null) as T,
+  };
+}
+
 const Network = {
   get: function <T = unknown>(
     path: string = "",
@@ -116,6 +135,14 @@ const Network = {
               msg: "未登录或token已过期",
               data: null as T,
             });
+
+            return;
+          }
+
+          const envelope = extractApiEnvelope<T>(error);
+
+          if (envelope) {
+            resolve(envelope);
 
             return;
           }
@@ -176,6 +203,14 @@ const Network = {
               msg: "未登录或token已过期",
               data: null as T,
             });
+
+            return;
+          }
+
+          const envelope = extractApiEnvelope<T>(error);
+
+          if (envelope) {
+            resolve(envelope);
 
             return;
           }

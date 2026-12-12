@@ -383,8 +383,10 @@ func TestFederationRuntimeReservePortRejectsWhenShareFlowExceeded(t *testing.T) 
 
 	h.federationRuntimeReservePort(res, req)
 
-	if res.Code != http.StatusOK {
-		t.Fatalf("expected status %d, got %d", http.StatusOK, res.Code)
+	// The business refusal is code 403 and, since auth-class codes map to real
+	// HTTP statuses, arrives as HTTP 403 as well.
+	if res.Code != http.StatusForbidden {
+		t.Fatalf("expected status %d, got %d", http.StatusForbidden, res.Code)
 	}
 
 	var payload response.R

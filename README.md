@@ -86,7 +86,7 @@ FLVX_PLUS_AGENT_PREBUILT=1
 命令形如：
 
 ```bash
-curl -fsSL http://面板地址/api/v1/public/agent/install.sh -o ./install.sh && chmod +x ./install.sh && \
+curl -fsSL http://面板地址/api/v1/public/agent/install.sh -o ./install.sh && head -c 2 ./install.sh | grep -q '^#!' && chmod +x ./install.sh && \
 PROXY_ENABLED=false DOWNLOAD_BASE_URL=http://面板地址/api/v1/public/agent VERSION=<版本> ./install.sh -a <面板地址> -s <节点密钥>
 ```
 

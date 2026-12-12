@@ -87,7 +87,7 @@ func TestPlusAgentReleaseVersionRejectsUnsafeValues(t *testing.T) {
 func TestPlusAgentInstallCommandPointsAtPanel(t *testing.T) {
 	cmd := plusAgentInstallCommand("https://panel.example.com/", "2.4.0", "panel.example.com:443", "s3cret")
 	for _, want := range []string{
-		"curl -fsSL https://panel.example.com/api/v1/public/agent/install.sh -o ./install.sh",
+		"curl -fsSL https://panel.example.com/api/v1/public/agent/install.sh -o ./install.sh && head -c 2 ./install.sh | grep -q '^#!' && chmod +x ./install.sh",
 		"PROXY_ENABLED=false",
 		"DOWNLOAD_BASE_URL=https://panel.example.com/api/v1/public/agent",
 		"VERSION=2.4.0",

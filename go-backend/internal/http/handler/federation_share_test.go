@@ -530,8 +530,9 @@ func TestFederationTunnelCreateRejectsOccupiedPort(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		res := httptest.NewRecorder()
 		h.federationTunnelCreate(res, req)
-		if res.Code != http.StatusOK {
-			t.Fatalf("expected status %d, got %d", http.StatusOK, res.Code)
+		// The second create is refused with code 403, which also arrives as HTTP 403.
+		if res.Code != http.StatusOK && res.Code != http.StatusForbidden {
+			t.Fatalf("expected status 200 or 403, got %d", res.Code)
 		}
 		var payload response.R
 		if err := json.NewDecoder(res.Body).Decode(&payload); err != nil {
