@@ -1,5 +1,5 @@
 # CVE-2026-111943: crypto/x509 is linked into paneld; rebuild with the fixed Go release.
-FROM golang:1.26.10-bookworm AS builder
+FROM golang:1.27.5-bookworm AS builder
 WORKDIR /src
 
 COPY go.mod go.sum ./
