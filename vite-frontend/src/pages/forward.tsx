@@ -106,7 +106,12 @@ import { PageLoadingState } from "@/components/page-state";
 // import { useMobileBreakpoint } from "@/hooks/useMobileBreakpoint";
 import { saveOrder } from "@/utils/order-storage";
 import { JwtUtil } from "@/utils/jwt";
-import { isWeighted, splitTargets, validateWeights, WEIGHTED_PREFIX } from "@/pages/forward/weighted";
+import {
+  isWeighted,
+  splitTargets,
+  validateWeights,
+  WEIGHTED_PREFIX,
+} from "@/pages/forward/weighted";
 
 interface Forward {
   id: number;
@@ -2181,7 +2186,11 @@ export default function ForwardPage() {
       }
     }
 
-    const weightError = validateWeights(form.strategy, splitTargets(form.remoteAddr).length);
+    const weightError = validateWeights(
+      form.strategy,
+      splitTargets(form.remoteAddr).length,
+    );
+
     if (weightError) newErrors.strategy = weightError;
     setErrors(newErrors);
 
@@ -5053,8 +5062,14 @@ export default function ForwardPage() {
                       setForm((prev) => ({
                         ...prev,
                         remoteAddr: e.target.value,
-                        strategy: isWeighted(prev.strategy) && splitTargets(prev.remoteAddr).join(",") !== splitTargets(e.target.value).join(",")
-                          ? (splitTargets(e.target.value).length > 1 ? WEIGHTED_PREFIX : "fifo") : prev.strategy,
+                        strategy:
+                          isWeighted(prev.strategy) &&
+                          splitTargets(prev.remoteAddr).join(",") !==
+                            splitTargets(e.target.value).join(",")
+                            ? splitTargets(e.target.value).length > 1
+                              ? WEIGHTED_PREFIX
+                              : "fifo"
+                            : prev.strategy,
                       }))
                     }
                   />
@@ -5064,28 +5079,70 @@ export default function ForwardPage() {
                       description="多个目标地址的负载均衡策略"
                       label="负载策略"
                       placeholder="请选择负载均衡策略"
-                      selectedKeys={[isWeighted(form.strategy) ? "weighted" : form.strategy]}
+                      selectedKeys={[
+                        isWeighted(form.strategy) ? "weighted" : form.strategy,
+                      ]}
                       variant="bordered"
                       onSelectionChange={(keys) => {
                         const selectedKey = Array.from(keys)[0] as string;
 
                         if (!selectedKey) return;
-                        setForm((prev) => ({ ...prev, strategy: selectedKey === "weighted" ? (isWeighted(prev.strategy) ? prev.strategy : WEIGHTED_PREFIX + splitTargets(prev.remoteAddr).map(() => "1").join(",")) : selectedKey }));
+                        setForm((prev) => ({
+                          ...prev,
+                          strategy:
+                            selectedKey === "weighted"
+                              ? isWeighted(prev.strategy)
+                                ? prev.strategy
+                                : WEIGHTED_PREFIX +
+                                  splitTargets(prev.remoteAddr)
+                                    .map(() => "1")
+                                    .join(",")
+                              : selectedKey,
+                        }));
                       }}
                     >
                       <SelectItem key="fifo">主备模式 - 自上而下</SelectItem>
                       <SelectItem key="round">轮询模式 - 依次轮换</SelectItem>
                       <SelectItem key="rand">随机模式 - 随机选择</SelectItem>
                       <SelectItem key="hash">哈希模式 - IP哈希</SelectItem>
-                      <SelectItem key="weighted">加权模式 - 按比例随机选择</SelectItem>
+                      <SelectItem key="weighted">
+                        加权模式 - 按比例随机选择
+                      </SelectItem>
                     </Select>
                   )}
-                  {isWeighted(form.strategy) && <section className="rounded-xl border border-divider bg-content2/40 p-4 space-y-2">
-                    <div className="text-sm font-semibold text-foreground">目标权重</div>
-                    <p className="text-xs text-default-600">按上方地址的行顺序填入权重，例如 5,2。修改目标列表后须重新确认权重。仅支持 Agent 转发；权重影响新连接概率，不保证流量比例或单连接聚合。</p>
-                    <div className="text-xs text-default-500 space-y-1">{splitTargets(form.remoteAddr).map((addr, i) => <div className="break-all" key={`${i}-${addr}`}>{i+1}. {addr}</div>)}</div>
-                    <Input label="权重（英文逗号分隔）" value={form.strategy.slice(WEIGHTED_PREFIX.length)} onChange={e => setForm(prev => ({...prev, strategy: WEIGHTED_PREFIX + e.target.value}))} errorMessage={errors.strategy} isInvalid={!!errors.strategy} placeholder="5,2" variant="bordered"/>
-                  </section>}
+                  {isWeighted(form.strategy) && (
+                    <section className="rounded-xl border border-divider bg-content2/40 p-4 space-y-2">
+                      <div className="text-sm font-semibold text-foreground">
+                        目标权重
+                      </div>
+                      <p className="text-xs text-default-600">
+                        按上方地址的行顺序填入权重，例如
+                        5,2。修改目标列表后须重新确认权重。仅支持 Agent
+                        转发；权重影响新连接概率，不保证流量比例或单连接聚合。
+                      </p>
+                      <div className="text-xs text-default-500 space-y-1">
+                        {splitTargets(form.remoteAddr).map((addr, i) => (
+                          <div key={`${i}-${addr}`} className="break-all">
+                            {i + 1}. {addr}
+                          </div>
+                        ))}
+                      </div>
+                      <Input
+                        errorMessage={errors.strategy}
+                        isInvalid={!!errors.strategy}
+                        label="权重（英文逗号分隔）"
+                        placeholder="5,2"
+                        value={form.strategy.slice(WEIGHTED_PREFIX.length)}
+                        variant="bordered"
+                        onChange={(e) =>
+                          setForm((prev) => ({
+                            ...prev,
+                            strategy: WEIGHTED_PREFIX + e.target.value,
+                          }))
+                        }
+                      />
+                    </section>
+                  )}
                   <Accordion className="px-0" variant="light">
                     <AccordionItem
                       key="advanced"

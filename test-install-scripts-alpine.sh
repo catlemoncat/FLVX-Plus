@@ -47,6 +47,8 @@ fi
 pwd > ../working-directory
 exec sleep 300
 EOF
+# The installer refuses binaries without a matching .sha256 (served next to the binary).
+(cd "$TEST_DIR" && sha256sum agent > agent.sha256)
 
 # Keep the installer bootstrap, service detection and all lifecycle operations.
 # Substitute only the network download and optional tcpkill dependency.

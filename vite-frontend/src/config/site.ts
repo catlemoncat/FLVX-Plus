@@ -6,9 +6,12 @@ export type SiteConfig = typeof siteConfig;
 // 缓存相关常量
 const CACHE_PREFIX = "vite_config_";
 const VERSION = import.meta.env.VITE_APP_VERSION || "dev";
-const APP_VERSION = "1.0.3";
+// Shown in the WebView (mobile app) footer; follows the same build-time
+// version instead of a hardcoded constant that drifted from the release tag.
+const APP_VERSION = VERSION;
 const DEFAULT_FAVICON = "/favicon.ico";
 const DEFAULT_APP_NAME = "FLVX";
+
 // 数据库初始值是上游的 "flux"，未设置站名时显示默认品牌
 export const normalizeAppName = (value: string | null | undefined) => {
   const name = String(value ?? "").trim();
@@ -34,7 +37,8 @@ const SENSITIVE_CONFIG_KEYS = new Set([
   "cloudflare_secret_key",
 ]);
 const GITHUB_REPO =
-  import.meta.env.VITE_GITHUB_REPO || "https://github.com/catlemoncat/FLVX-Plus";
+  import.meta.env.VITE_GITHUB_REPO ||
+  "https://github.com/catlemoncat/FLVX-Plus";
 
 const shouldPersistConfigKey = (key: string) => {
   return !SENSITIVE_CONFIG_KEYS.has(key.trim().toLowerCase());
@@ -91,8 +95,7 @@ const readAllCachedSafeConfigs = () => {
 // them within the same tick. Share one in-flight request and keep the answer
 // for a short while so a page load costs one round of requests, not three.
 const PUBLIC_BRAND_CONFIG_TTL_MS = 15_000;
-let publicBrandConfigsInFlight: Promise<Record<string, string>> | null =
-  null;
+let publicBrandConfigsInFlight: Promise<Record<string, string>> | null = null;
 let publicBrandConfigsFetchedAt = 0;
 let publicBrandConfigsLast: Record<string, string> = {};
 // Bumped by invalidation: a request that started before the bump must neither

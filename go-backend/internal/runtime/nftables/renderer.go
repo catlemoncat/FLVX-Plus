@@ -20,8 +20,13 @@ func RenderTable(plan NodePlan) string {
 		if family != "" {
 			dnatFamily = family + " "
 		}
+		// A forward bound to one of the node's addresses must only DNAT traffic
+		// that arrived on that address; without the daddr match the port would be
+		// hijacked on every interface.
+		bindMatch := bindAddressMatch(rule.BindIP)
 		for _, protocol := range normalizedProtocols(rule.Protocols) {
-			b.WriteString(fmt.Sprintf("    %s dport %d counter dnat %sto %s comment %q\n",
+			b.WriteString(fmt.Sprintf("    %s%s dport %d counter dnat %sto %s comment %q\n",
+				bindMatch,
 				protocol,
 				rule.InPort,
 				dnatFamily,
@@ -75,15 +80,49 @@ func counterComment(forwardID int64, direction, protocol string) string {
 	return fmt.Sprintf("flvx forward:%d %s %s", forwardID, direction, protocol)
 }
 
+// normalizedBindIP returns the listen address a rule is restricted to, or ""
+// when it listens on every address (empty, 0.0.0.0, ::, or unparsable input).
+func normalizedBindIP(raw string) string {
+	raw = strings.Trim(strings.TrimSpace(raw), "[]")
+	if raw == "" {
+		return ""
+	}
+	ip := net.ParseIP(raw)
+	if ip == nil || ip.IsUnspecified() {
+		return ""
+	}
+	return ip.String()
+}
+
+// bindAddressMatch renders the "ip daddr X " / "ip6 daddr X " prefix for a
+// bound rule, or "" for a rule that listens on all addresses.
+func bindAddressMatch(raw string) string {
+	ip := normalizedBindIP(raw)
+	if ip == "" {
+		return ""
+	}
+	if strings.Contains(ip, ":") {
+		return "ip6 daddr " + ip + " "
+	}
+	return "ip daddr " + ip + " "
+}
+
 func RuleHash(rule Rule) string {
 	protocols := normalizedProtocols(rule.Protocols)
-	sum := sha256.Sum256([]byte(fmt.Sprintf("%d|%d|%s|%d|%s",
+	parts := fmt.Sprintf("%d|%d|%s|%d|%s",
 		rule.ForwardID,
 		rule.InPort,
 		strings.TrimSpace(rule.TargetHost),
 		rule.TargetPort,
 		strings.Join(protocols, ","),
-	)))
+	)
+	// The bind address only enters the hash when it changes the rendered rule,
+	// so hashes of unbound rules are unchanged from earlier releases and existing
+	// nodes are not re-applied for nothing.
+	if bind := normalizedBindIP(rule.BindIP); bind != "" {
+		parts += "|bind=" + bind
+	}
+	sum := sha256.Sum256([]byte(parts))
 	return hex.EncodeToString(sum[:])
 }
 

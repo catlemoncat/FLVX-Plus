@@ -3,6 +3,8 @@ package handler
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -192,10 +194,10 @@ func (h *Handler) fetchSystemUpgradeReleases(perPage int) ([]githubRelease, erro
 	}
 
 	client := &http.Client{Timeout: 15 * time.Second}
+	// The release list is fetched from api.github.com directly. gh-proxy style
+	// mirrors do not whitelist the API host, and the list of versions is what
+	// decides which asset gets installed, so it must not come from a mirror.
 	url := fmt.Sprintf("%s/repos/%s/releases?per_page=%d", strings.TrimRight(systemUpgradeAPIBaseURL, "/"), githubRepo(), perPage)
-	if enabled, proxyURL := h.getGithubProxyConfig(); enabled {
-		url = fmt.Sprintf("%s/%s", proxyURL, url)
-	}
 
 	resp, err := systemUpgradeHTTPGet(client, url)
 	if err != nil {
@@ -261,7 +263,45 @@ func (h *Handler) downloadReleaseAsset(version, filename string) ([]byte, error)
 	if len(bytes.TrimSpace(body)) == 0 {
 		return nil, fmt.Errorf("下载%s内容为空", filename)
 	}
+	// The asset may have come through a mirror, so its digest is fetched from
+	// github.com directly (never via the proxy) and compared before the compose
+	// file is ever written to disk.
+	if err := h.verifyReleaseAssetChecksum(version, filename, body); err != nil {
+		return nil, err
+	}
 	return body, nil
+}
+
+// buildSystemUpgradeDirectURL is buildSystemUpgradeDownloadURL without the
+// GitHub proxy: used for checksum files, which must not share a path with the
+// asset they vouch for.
+func buildSystemUpgradeDirectURL(version, filename string) string {
+	return fmt.Sprintf("%s/%s/releases/download/%s/%s", strings.TrimRight(systemUpgradeReleaseBaseURL, "/"), githubRepo(), version, filename)
+}
+
+func (h *Handler) verifyReleaseAssetChecksum(version, filename string, body []byte) error {
+	client := &http.Client{Timeout: 20 * time.Second}
+	resp, err := systemUpgradeHTTPGet(client, buildSystemUpgradeDirectURL(version, filename+".sha256"))
+	if err != nil {
+		return fmt.Errorf("从 GitHub 获取%s校验值失败，已拒绝使用: %v", filename, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("从 GitHub 获取%s校验值返回 %d，已拒绝使用", filename, resp.StatusCode)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if err != nil {
+		return fmt.Errorf("读取%s校验值失败: %v", filename, err)
+	}
+	expected, ok := normalizeChecksumRecord(string(raw))
+	if !ok {
+		return fmt.Errorf("%s校验文件格式无效", filename)
+	}
+	sum := sha256.Sum256(body)
+	if hex.EncodeToString(sum[:]) != expected {
+		return fmt.Errorf("%s校验失败：下载内容与 GitHub 发布的校验值不一致", filename)
+	}
+	return nil
 }
 
 func releasesForChannel(releases []githubRelease, channel string) []systemUpgradeReleaseData {

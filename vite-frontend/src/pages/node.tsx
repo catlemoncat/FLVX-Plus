@@ -1,7 +1,5 @@
 import { useState, useEffect, useMemo, useCallback } from "react";
 import toast from "react-hot-toast";
-
-import { useVisibleInterval } from "@/hooks/use-visible-interval";
 import {
   DndContext,
   KeyboardSensor,
@@ -21,6 +19,7 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import { LayoutGrid, List, Plus } from "lucide-react";
 
+import { useVisibleInterval } from "@/hooks/use-visible-interval";
 import { SearchBar } from "@/components/search-bar";
 import { LinePoolManager } from "@/pages/node/line-pool";
 import { CostPlanner } from "@/pages/node/cost-planner";
@@ -161,6 +160,7 @@ interface NodeForm {
   sshPrivateKey: string;
   sshPassphrase: string;
   sshSudoMode: "none" | "sudo" | "sudo_su";
+  sshResetHostKey: boolean;
   http: number; // 0 关 1 开
   tls: number; // 0 关 1 开
   socks: number; // 0 关 1 开
@@ -382,6 +382,7 @@ export default function NodePage() {
     sshPrivateKey: "",
     sshPassphrase: "",
     sshSudoMode: "none",
+    sshResetHostKey: false,
     http: 0,
     tls: 0,
     socks: 0,
@@ -961,6 +962,7 @@ export default function NodePage() {
       sshPrivateKey: node.sshConfig?.privateKey || "",
       sshPassphrase: node.sshConfig?.passphrase || "",
       sshSudoMode: node.sshConfig?.sudoMode || "none",
+      sshResetHostKey: false,
       http: typeof node.http === "number" ? node.http : 1,
       tls: typeof node.tls === "number" ? node.tls : 1,
       socks: typeof node.socks === "number" ? node.socks : 1,
@@ -1264,6 +1266,8 @@ export default function NodePage() {
                   : undefined,
               passphrase: form.sshPassphrase,
               sudoMode: form.sshSudoMode,
+              // Opt-in only: the backend clears the pinned host key when true.
+              resetHostKey: form.sshResetHostKey ? true : undefined,
             }
           : null;
       const data = {
@@ -1355,6 +1359,7 @@ export default function NodePage() {
       sshPrivateKey: "",
       sshPassphrase: "",
       sshSudoMode: "none",
+      sshResetHostKey: false,
       http: 0,
       tls: 0,
       socks: 0,
@@ -1643,8 +1648,8 @@ export default function NodePage() {
 
   return (
     <AnimatedPage className="px-3 lg:px-6 py-8">
-      {activeTab === "local" && <CostPlanner nodes={localNodes}/>}
-      {activeTab === "local" && <LinePoolManager nodes={localNodes}/>}
+      {activeTab === "local" && <CostPlanner nodes={localNodes} />}
+      {activeTab === "local" && <LinePoolManager nodes={localNodes} />}
       <div className="mb-6 space-y-3">
         <div className="flex items-center gap-2 overflow-x-auto pb-1">
           <Button
@@ -2907,6 +2912,19 @@ export default function NodePage() {
                             sudo su
                           </SelectItem>
                         </Select>
+
+                        <Checkbox
+                          isSelected={form.sshResetHostKey}
+                          size="sm"
+                          onValueChange={(checked) =>
+                            setForm((prev) => ({
+                              ...prev,
+                              sshResetHostKey: checked,
+                            }))
+                          }
+                        >
+                          重置已记录的 SSH 主机密钥（节点重装后勾选）
+                        </Checkbox>
                       </div>
                     ) : (
                       <Alert

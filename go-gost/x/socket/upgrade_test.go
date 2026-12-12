@@ -9,15 +9,19 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/gorilla/websocket"
 )
 
-// All writes are confined to TempDir; the restart callback never starts a process.
-func exerciseUpgrade(t *testing.T, checksum string, serveChecksum http.HandlerFunc, valid bool) {
+const abcSHA256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+
+// exerciseUpgrade runs one UpgradeAgent command whose binary download yields
+// "abc". data is merged into the command payload; a nil checksums entry means
+// the key is omitted entirely. All writes are confined to TempDir; the restart
+// callback never starts a process.
+func exerciseUpgrade(t *testing.T, data map[string]any, valid bool, wantDownload bool) string {
 	t.Helper()
 	dir := t.TempDir()
 	binary := filepath.Join(dir, "flux_agent")
@@ -33,17 +37,20 @@ func exerciseUpgrade(t *testing.T, checksum string, serveChecksum http.HandlerFu
 			fmt.Fprint(w, "abc")
 			return
 		}
-		if r.URL.Path != "/checksum-"+runtime.GOARCH {
-			t.Errorf("unexpected checksum path: %s", r.URL.Path)
-			http.NotFound(w, r)
-			return
-		}
-		serveChecksum(w, r)
+		t.Errorf("unexpected request: %s", r.URL.Path)
+		http.NotFound(w, r)
 	}))
 	defer fixture.Close()
-	if checksum == "fixture" {
-		checksum = fixture.URL + "/checksum-{ARCH}"
+
+	payload := map[string]any{"downloadUrl": fixture.URL + "/binary-{ARCH}"}
+	for k, v := range data {
+		if v == nil {
+			delete(payload, k)
+			continue
+		}
+		payload[k] = v
 	}
+
 	peer := make(chan *websocket.Conn, 1)
 	ws := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
@@ -74,9 +81,10 @@ func exerciseUpgrade(t *testing.T, checksum string, serveChecksum http.HandlerFu
 			return nil
 		},
 	}
-	reporter.routeCommand(CommandMessage{Type: "UpgradeAgent", RequestId: "upgrade-test-request", Data: map[string]any{"downloadUrl": fixture.URL + "/binary-{ARCH}", "checksumUrl": checksum}})
+	reporter.routeCommand(CommandMessage{Type: "UpgradeAgent", RequestId: "upgrade-test-request", Data: payload})
 	reader.SetReadDeadline(time.Now().Add(2 * time.Second))
 	verified, installing := false, false
+	message := ""
 	for {
 		var response CommandResponse
 		if err := reader.ReadJSON(&response); err != nil {
@@ -89,6 +97,7 @@ func exerciseUpgrade(t *testing.T, checksum string, serveChecksum http.HandlerFu
 			if response.Success != valid {
 				t.Errorf("success = %v, want %v: %s", response.Success, valid, response.Message)
 			}
+			message = response.Message
 			break
 		}
 		if response.Type == "UpgradeProgress" {
@@ -117,29 +126,51 @@ func exerciseUpgrade(t *testing.T, checksum string, serveChecksum http.HandlerFu
 			t.Errorf("staged binary remains: %v", err)
 		}
 	}
-	if strings.TrimSpace(checksum) == "" && downloads != 0 {
-		t.Errorf("downloaded without checksum URL")
+	if wantDownload && downloads == 0 {
+		t.Errorf("binary was not downloaded")
+	}
+	if !wantDownload && downloads != 0 {
+		t.Errorf("binary downloaded although the command had to be refused up front")
+	}
+	return message
+}
+
+func archChecksums(record string) map[string]string {
+	return map[string]string{runtime.GOARCH: record}
+}
+
+func TestUpgradeAgentRefusesWithoutChecksums(t *testing.T) {
+	msg := exerciseUpgrade(t, map[string]any{"checksums": nil}, false, false)
+	if !strings.Contains(msg, "checksums") {
+		t.Fatalf("expected the refusal to name the missing checksums, got %q", msg)
 	}
 }
 
-func TestUpgradeAgentRequiresChecksumURL(t *testing.T) {
-	exerciseUpgrade(t, "", func(w http.ResponseWriter, r *http.Request) { t.Error("unexpected checksum request") }, false)
+func TestUpgradeAgentRefusesEmptyChecksums(t *testing.T) {
+	exerciseUpgrade(t, map[string]any{"checksums": map[string]string{}}, false, false)
 }
 
-func TestUpgradeAgentRejectsChecksumHTTPFailure(t *testing.T) {
-	exerciseUpgrade(t, "fixture", func(w http.ResponseWriter, r *http.Request) { http.Error(w, "unavailable", http.StatusNotFound) }, false)
+func TestUpgradeAgentRefusesChecksumsWithoutRunningArch(t *testing.T) {
+	other := "amd64"
+	if runtime.GOARCH == "amd64" {
+		other = "arm64"
+	}
+	msg := exerciseUpgrade(t, map[string]any{"checksums": map[string]string{other: abcSHA256}}, false, false)
+	if !strings.Contains(msg, runtime.GOARCH) {
+		t.Fatalf("expected the refusal to name the running arch, got %q", msg)
+	}
 }
 
-const abcSHA256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-
-func TestUpgradeAgentRejectsAmbiguousChecksum(t *testing.T) {
-	exerciseUpgrade(t, "fixture", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, abcSHA256+"  gost-amd64\n"+abcSHA256+"  gost-arm64\n")
-	}, false)
+// The legacy checksumUrl is no longer a substitute for inline checksums and is
+// never fetched.
+func TestUpgradeAgentIgnoresChecksumURLWithoutChecksums(t *testing.T) {
+	exerciseUpgrade(t, map[string]any{"checksumUrl": "http://127.0.0.1:9/checksum", "checksums": nil}, false, false)
 }
 
-func TestUpgradeAgentRejectsOversizedChecksum(t *testing.T) {
-	exerciseUpgrade(t, "fixture", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, abcSHA256+"  "+strings.Repeat("a", 4096)) }, false)
+func TestUpgradeAgentRefusesNonHTTPDownloadURL(t *testing.T) {
+	for _, bad := range []string{"file:///etc/passwd", "ftp://example.com/agent", "", "   "} {
+		exerciseUpgrade(t, map[string]any{"downloadUrl": bad, "checksums": archChecksums(abcSHA256)}, false, false)
+	}
 }
 
 func TestUpgradeAgentChecksumRecords(t *testing.T) {
@@ -166,106 +197,26 @@ func TestUpgradeAgentChecksumRecords(t *testing.T) {
 		{"two bare digests", abcSHA256 + "\n" + abcSHA256, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			exerciseUpgrade(t, "fixture", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, tc.body) }, tc.valid)
+			// A malformed record is refused before the download; only a well-formed
+			// digest that does not match ("mismatch") is detected after it.
+			wantDownload := tc.valid || tc.name == "mismatch"
+			exerciseUpgrade(t, map[string]any{"checksums": archChecksums(tc.body)}, tc.valid, wantDownload)
 		})
 	}
 }
 
-func TestUpgradeAgentRejectsChecksumTransportFailure(t *testing.T) {
-	exerciseUpgrade(t, "://invalid", nil, false)
-}
-
-func TestUpgradeAgentRejectsChecksumReadFailure(t *testing.T) {
-	exerciseUpgrade(t, "fixture", func(w http.ResponseWriter, r *http.Request) {
-		// A valid-looking record is incomplete relative to the declared body length.
-		w.Header().Set("Content-Length", "999")
-		fmt.Fprint(w, abcSHA256)
-	}, false)
-}
-
-func TestUpgradeAgentRejectsBlankChecksumURL(t *testing.T) {
-	exerciseUpgrade(t, " \t\r\n", nil, false)
-}
-
-func TestUpgradeAgentRejectsChecksumConnectionFailure(t *testing.T) {
-	exerciseUpgrade(t, "fixture", func(w http.ResponseWriter, r *http.Request) {
-		conn, _, err := w.(http.Hijacker).Hijack()
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		conn.Close()
-	}, false)
-}
-
-// An inline checksum from the panel is authoritative: the binary is verified
-// against it and checksumUrl is never fetched.
-func TestUpgradeAgentUsesInlineChecksumWithoutFetchingURL(t *testing.T) {
-	dir := t.TempDir()
-	binary := filepath.Join(dir, "flux_agent")
-	if err := os.WriteFile(binary, []byte("old binary"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	var checksumFetched atomic.Bool
-	fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/binary-"+runtime.GOARCH {
-			fmt.Fprint(w, "abc")
-			return
-		}
-		checksumFetched.Store(true)
+// Nothing is fetched from checksumUrl even when it is present: the inline
+// checksums are authoritative.
+func TestUpgradeAgentNeverFetchesChecksumURL(t *testing.T) {
+	fetched := false
+	checksumServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fetched = true
 		http.NotFound(w, r)
 	}))
-	defer fixture.Close()
-
-	peer := make(chan *websocket.Conn, 1)
-	ws := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		c, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
-		if err != nil {
-			return
-		}
-		peer <- c
-	}))
-	defer ws.Close()
-	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(ws.URL, "http"), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	reader := <-peer
-	defer reader.Close()
-
-	run := func(checksums map[string]string, wantSuccess bool) {
-		restarted := false
-		reporter := &WebSocketReporter{ctx: context.Background(), conn: conn, connected: true, upgradeBinaryPath: binary,
-			startUpgradeRestart: func(staged, destination string) error { restarted = true; return nil }}
-		reporter.routeCommand(CommandMessage{Type: "UpgradeAgent", RequestId: "inline", Data: map[string]any{
-			"downloadUrl": fixture.URL + "/binary-{ARCH}",
-			"checksumUrl": fixture.URL + "/checksum-{ARCH}",
-			"checksums":   checksums,
-		}})
-		reader.SetReadDeadline(time.Now().Add(2 * time.Second))
-		for {
-			var response CommandResponse
-			if err := reader.ReadJSON(&response); err != nil {
-				t.Fatal(err)
-			}
-			if response.Type == "UpgradeAgentResponse" {
-				if response.Success != wantSuccess {
-					t.Fatalf("success=%v want %v: %s", response.Success, wantSuccess, response.Message)
-				}
-				break
-			}
-		}
-		if restarted != wantSuccess {
-			t.Fatalf("restarted=%v want %v", restarted, wantSuccess)
-		}
-	}
-
-	// sha256("abc")
-	run(map[string]string{runtime.GOARCH: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  gost-" + runtime.GOARCH}, true)
-	run(map[string]string{runtime.GOARCH: strings.Repeat("00", 32)}, false)
-	run(map[string]string{runtime.GOARCH: "not-a-digest"}, false)
-	if checksumFetched.Load() {
-		t.Fatal("checksumUrl must not be fetched when an inline checksum is present")
+	defer checksumServer.Close()
+	exerciseUpgrade(t, map[string]any{"checksumUrl": checksumServer.URL + "/checksum-{ARCH}", "checksums": archChecksums(abcSHA256)}, true, true)
+	exerciseUpgrade(t, map[string]any{"checksumUrl": checksumServer.URL + "/checksum-{ARCH}", "checksums": archChecksums(strings.Repeat("00", 32))}, false, true)
+	if fetched {
+		t.Fatal("checksumUrl must never be fetched")
 	}
 }

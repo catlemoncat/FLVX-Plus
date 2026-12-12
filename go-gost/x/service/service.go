@@ -134,6 +134,9 @@ type defaultService struct {
 	handler  handler.Handler
 	status   *Status
 	options  options
+	// trafficMu serializes flushTraffic: the ticker, the shutdown path and
+	// Close may all try to hand the same interval to the traffic manager.
+	trafficMu sync.Mutex
 }
 
 func NewService(name string, ln listener.Listener, h handler.Handler, opts ...Option) service.Service {
@@ -173,10 +176,21 @@ func (s *defaultService) Serve() error {
 	})
 
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	// Registered before wg.Wait below, so it runs after every handler has
+	// finished: the final flush then sees all bytes of the last interval.
+	statsDone := make(chan struct{})
+	defer func() {
+		cancel()
+		<-statsDone
+	}()
 
 	if s.status.Stats() != nil {
-		go s.observeStats(ctx)
+		go func() {
+			defer close(statsDone)
+			s.observeStats(ctx)
+		}()
+	} else {
+		close(statsDone)
 	}
 
 	if v := xmetrics.GetGauge(
@@ -315,7 +329,35 @@ func (s *defaultService) Close() error {
 	if closer, ok := s.handler.(io.Closer); ok {
 		closer.Close()
 	}
-	return s.listener.Close()
+	err := s.listener.Close()
+	// Hand over what has been counted so far right away. Serve's own shutdown
+	// path flushes again once the remaining handlers have finished, so bytes
+	// arriving after this point are not lost either.
+	s.flushTraffic()
+	return err
+}
+
+// flushTraffic moves the bytes counted since the previous flush into the
+// global traffic manager. Safe to call concurrently; the Sub is atomic so
+// bytes added by handlers in the meantime stay in the counters.
+func (s *defaultService) flushTraffic() (inputBytes, outputBytes uint64) {
+	st := s.status.Stats()
+	if st == nil {
+		return 0, 0
+	}
+	s.trafficMu.Lock()
+	defer s.trafficMu.Unlock()
+
+	inputBytes = st.Get(stats.KindInputBytes)
+	outputBytes = st.Get(stats.KindOutputBytes)
+	if inputBytes == 0 && outputBytes == 0 {
+		return 0, 0
+	}
+	GetGlobalTrafficManager().AddTraffic(s.name, int64(outputBytes), int64(inputBytes))
+	if xs, ok := st.(*xstats.Stats); ok {
+		xs.SubTraffic(inputBytes, outputBytes)
+	}
+	return inputBytes, outputBytes
 }
 
 func (s *defaultService) execCmds(phase string, cmds []string) {
@@ -388,8 +430,9 @@ func (s *defaultService) observeStats(ctx context.Context) {
 
 			isUpdated := st.IsUpdated()
 			if isUpdated {
-				inputBytes := st.Get(stats.KindInputBytes)
-				outputBytes := st.Get(stats.KindOutputBytes)
+				// 将流量累积到全局管理器，而不是立即上报；Sub 为原子操作，
+				// 期间新增的字节保留在计数器中等待下个周期。
+				inputBytes, outputBytes := s.flushTraffic()
 
 				evs := []observer.Event{
 					xstats.StatsEvent{
@@ -403,17 +446,6 @@ func (s *defaultService) observeStats(ctx context.Context) {
 					},
 				}
 
-				// 将流量累积到全局管理器，而不是立即上报
-				if outputBytes > 0 || inputBytes > 0 {
-					globalManager := GetGlobalTrafficManager()
-					globalManager.AddTraffic(s.name, int64(outputBytes), int64(inputBytes))
-
-					// 立即重置流量计数（因为已经记录到全局管理器中）
-					if xstats, ok := st.(*xstats.Stats); ok {
-						xstats.ResetTraffic(st.Get(stats.KindInputBytes)-inputBytes, st.Get(stats.KindOutputBytes)-outputBytes)
-					}
-				}
-
 				if err := s.options.observer.Observe(ctx, evs); err != nil {
 					fmt.Printf("发送观察器事件失败: %v", err)
 					events = evs
@@ -421,6 +453,9 @@ func (s *defaultService) observeStats(ctx context.Context) {
 			}
 
 		case <-ctx.Done():
+			// The service is going away: hand over the final interval instead of
+			// dropping whatever arrived since the last tick.
+			s.flushTraffic()
 			return
 		}
 	}

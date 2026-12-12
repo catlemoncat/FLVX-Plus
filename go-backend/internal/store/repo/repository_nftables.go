@@ -20,6 +20,10 @@ type NftSSHConfigInput struct {
 	PrivateKey string
 	Passphrase string
 	SudoMode   string
+	// ResetHostKey clears the recorded SSH host key so the next connection
+	// records the node's current key again (after a reinstall). The key is also
+	// cleared automatically when the host or port changes.
+	ResetHostKey bool
 }
 
 type NftRuleBindingInput struct {
@@ -66,19 +70,35 @@ func (r *Repository) UpsertNodeSSHConfig(nodeID int64, cfg NftSSHConfigInput, no
 		CreatedTime: now,
 		UpdatedTime: now,
 	}
+	updates := map[string]interface{}{
+		"host":         row.Host,
+		"port":         row.Port,
+		"username":     row.Username,
+		"auth_type":    row.AuthType,
+		"password":     row.Password,
+		"private_key":  row.PrivateKey,
+		"passphrase":   row.Passphrase,
+		"sudo_mode":    row.SudoMode,
+		"updated_time": row.UpdatedTime,
+	}
+	// A recorded host key belongs to one host:port. Keep it across ordinary
+	// credential edits, drop it when the endpoint changes or on explicit reset.
+	resetHostKey := cfg.ResetHostKey
+	if !resetHostKey {
+		existing, err := r.GetNodeSSHConfig(nodeID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if existing != nil && (existing.Host != row.Host || existing.Port != row.Port) {
+			resetHostKey = true
+		}
+	}
+	if resetHostKey {
+		updates["host_key"] = nil
+	}
 	return r.db.Clauses(clause.OnConflict{
-		Columns: []clause.Column{{Name: "node_id"}},
-		DoUpdates: clause.Assignments(map[string]interface{}{
-			"host":         row.Host,
-			"port":         row.Port,
-			"username":     row.Username,
-			"auth_type":    row.AuthType,
-			"password":     row.Password,
-			"private_key":  row.PrivateKey,
-			"passphrase":   row.Passphrase,
-			"sudo_mode":    row.SudoMode,
-			"updated_time": row.UpdatedTime,
-		}),
+		Columns:   []clause.Column{{Name: "node_id"}},
+		DoUpdates: clause.Assignments(updates),
 	}).Create(&row).Error
 }
 
@@ -246,4 +266,34 @@ func normalizeForwardProxyProtocol(legacy, receive, send int) (int, int) {
 		send = legacy
 	}
 	return receive, send
+}
+
+// PinNodeSSHHostKey records the node's SSH host key the first time the panel
+// connects. It only ever fills an empty slot: if another connection pinned a
+// key in the meantime, the stored key wins and must match the presented one.
+func (r *Repository) PinNodeSSHHostKey(nodeID int64, hostKey string) error {
+	if r == nil || r.db == nil {
+		return errors.New("repository not initialized")
+	}
+	hostKey = strings.TrimSpace(hostKey)
+	if nodeID <= 0 || hostKey == "" {
+		return errors.New("invalid host key")
+	}
+	res := r.db.Model(&model.NodeSSHConfig{}).
+		Where("node_id = ? AND (host_key IS NULL OR host_key = '')", nodeID).
+		Update("host_key", hostKey)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 1 {
+		return nil
+	}
+	existing, err := r.GetNodeSSHConfig(nodeID)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(existing.HostKey.String) != hostKey {
+		return errors.New("host key already recorded with a different value")
+	}
+	return nil
 }

@@ -1,5 +1,7 @@
 # GitHub 加速地址自定义配置实现计划
 
+> 状态：已被取代 — 当前实现默认关闭加速且不内置任何镜像地址，见 README「GitHub 发布源与加速」。本计划仅作历史记录。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 允许用户在面板设置中自定义 GitHub 加速地址，支持开启/关闭加速，配置影响全部下载场景。

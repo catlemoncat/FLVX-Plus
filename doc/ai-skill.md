@@ -4,26 +4,25 @@
 
 ## 安装
 
-### 方式 1: npm (推荐)
+技能包随本仓库发布在 `skills/flvx-api/`（许可证与仓库一致，GPL-3.0），**没有发布到 npm**，请直接从仓库安装。
+
+### 方式 1: 从仓库目录安装（推荐）
 
 ```bash
-npm install -g @flvx/skill-api
+git clone https://github.com/catlemoncat/FLVX-Plus.git
+cd FLVX-Plus/skills/flvx-api
+npm run link        # 链接到 ~/.agents/skills/flvx-api/
 ```
 
-postinstall 脚本会自动链接到 `~/.agents/skills/flvx-api/`。
+取消安装：`npm run unlink`。
 
 ### 方式 2: 手动链接
 
 ```bash
-# 从 FLVX 源码
-cd /path/to/flvx
+# 已有 FLVX Plus 源码时
+cd /path/to/FLVX-Plus
 mkdir -p ~/.agents/skills
-ln -sf $(pwd)/skills/flvx-api ~/.agents/skills/
-
-# 或从 GitHub
-git clone https://github.com/catlemoncat/FLVX-Plus.git
-cd flvx
-ln -sf $(pwd)/skills/flvx-api ~/.agents/skills/
+ln -sf "$(pwd)/skills/flvx-api" ~/.agents/skills/
 ```
 
 ## 配置
@@ -59,7 +58,7 @@ OpenCode 是命令行 AI 编程助手，支持通过 skills 扩展能力。
 
 **安装 skill:**
 ```bash
-npm install -g @flvx/skill-api
+(cd /path/to/FLVX-Plus/skills/flvx-api && npm run link)
 ```
 
 **使用:**
@@ -87,11 +86,8 @@ OpenClaw 同样支持 skills 机制。
 
 **安装 skill:**
 ```bash
-npm install -g @flvx/skill-api
-
-# 或手动链接
 mkdir -p ~/.openclaw/skills
-ln -sf /path/to/flvx/skills/flvx-api ~/.openclaw/skills/flvx-api
+ln -sf /path/to/FLVX-Plus/skills/flvx-api ~/.openclaw/skills/flvx-api
 ```
 
 **使用:**
@@ -204,17 +200,6 @@ cat ~/.agents/skills/flvx-api/SKILL.md >> ~/.claude/CLAUDE.md
 - 添加 `export HISTIGNORE="*FLVX_PASSWORD*"` 防止密码进入历史记录
 - Token 仅在会话内存中缓存，不写入磁盘
 
-## 发布
+## 更新
 
-维护者可通过以下方式发布新版本：
-
-```bash
-# 方式 1: 推送 tag
-git tag skill-v2.1.6
-git push --tags
-
-# 方式 2: GitHub Actions 手动触发
-# 在 Actions 页面运行 publish-skill workflow
-```
-
-需要在 GitHub 仓库设置 `NPM_TOKEN` secret。
+技能包随仓库一起更新：在克隆目录执行 `git pull`，符号链接指向的内容即为最新版本，无需重新安装。

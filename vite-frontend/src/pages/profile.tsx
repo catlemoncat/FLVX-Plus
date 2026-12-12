@@ -133,8 +133,7 @@ export default function ProfilePage() {
           />
         </svg>
       ),
-      color:
-        "bg-default-200 text-default-700",
+      color: "bg-default-200 text-default-700",
       description: "配置网站设置",
     },
   ];
@@ -264,7 +263,8 @@ export default function ProfilePage() {
           <CardBody className="p-4">
             <div className="grid grid-cols-3 gap-3">
               {/* 链路画布（所有用户）+ 管理员功能 */}
-              {[topologyMenuItem, ...(isAdmin ? adminMenuItems : [])].map((item) => (
+              {[topologyMenuItem, ...(isAdmin ? adminMenuItems : [])].map(
+                (item) => (
                   <button
                     key={item.path}
                     className="flex flex-col items-center p-3 rounded-2xl bg-default-50 dark:bg-default-100 hover:bg-default-100 dark:hover:bg-default-200 transition-colors duration-200"
@@ -279,7 +279,8 @@ export default function ProfilePage() {
                       {item.label}
                     </span>
                   </button>
-                ))}
+                ),
+              )}
 
               {/* 修改密码 */}
               <button

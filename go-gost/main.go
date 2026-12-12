@@ -125,6 +125,12 @@ func main() {
 
 	distro := socket.DetectDistro()
 	fullVersion := fmt.Sprintf("%s (%s/%s)", version, distro, runtime.GOARCH)
+	// A scheme pinned by an earlier run is honoured before any connection is
+	// attempted, so a TLS pin can never be downgraded by a failing handshake.
+	if config.Scheme != "" {
+		service.GlobalPanelScheme().SetPinned(config.Scheme)
+		fmt.Printf("📌 使用 config.json 中固定的面板协议: %s\n", config.Scheme)
+	}
 	service.SetHTTPReportURL(config.Addr, config.Secret)
 
 	p := &program{

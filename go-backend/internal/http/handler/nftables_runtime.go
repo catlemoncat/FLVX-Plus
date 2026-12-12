@@ -104,23 +104,44 @@ func (h *Handler) validateNftablesForwardRequest(tunnel *tunnelRecord, remoteAdd
 	return nil
 }
 
-func sshConfigFromModel(cfg *model.NodeSSHConfig) (runtimenft.SSHConfig, error) {
+// sshConfigFromModel turns the stored SSH configuration into a runner config:
+// secrets are decrypted when they were stored sealed, and the recorded host key
+// is pinned, with the first connection recording it (trust on first use).
+func (h *Handler) sshConfigFromModel(cfg *model.NodeSSHConfig) (runtimenft.SSHConfig, error) {
 	if cfg == nil {
 		return runtimenft.SSHConfig{}, errors.New("节点缺少 SSH 配置")
 	}
 	if strings.TrimSpace(cfg.Host) == "" || strings.TrimSpace(cfg.Username) == "" {
 		return runtimenft.SSHConfig{}, errors.New("节点 SSH 配置不完整")
 	}
-	return runtimenft.SSHConfig{
+	password, err := openSSHSecret(cfg.Password.String)
+	if err != nil {
+		return runtimenft.SSHConfig{}, fmt.Errorf("SSH 密码解密失败: %w", err)
+	}
+	privateKey, err := openSSHSecret(cfg.PrivateKey.String)
+	if err != nil {
+		return runtimenft.SSHConfig{}, fmt.Errorf("SSH 私钥解密失败: %w", err)
+	}
+	passphrase, err := openSSHSecret(cfg.Passphrase.String)
+	if err != nil {
+		return runtimenft.SSHConfig{}, fmt.Errorf("SSH 私钥口令解密失败: %w", err)
+	}
+	out := runtimenft.SSHConfig{
 		Host:       strings.TrimSpace(cfg.Host),
 		Port:       cfg.Port,
 		Username:   strings.TrimSpace(cfg.Username),
 		AuthType:   strings.TrimSpace(cfg.AuthType),
-		Password:   cfg.Password.String,
-		PrivateKey: cfg.PrivateKey.String,
-		Passphrase: cfg.Passphrase.String,
+		Password:   password,
+		PrivateKey: privateKey,
+		Passphrase: passphrase,
 		SudoMode:   strings.TrimSpace(cfg.SudoMode),
-	}, nil
+		HostKey:    strings.TrimSpace(cfg.HostKey.String),
+	}
+	if h != nil && h.repo != nil && cfg.NodeID > 0 {
+		nodeID := cfg.NodeID
+		out.OnHostKey = func(key string) error { return h.repo.PinNodeSSHHostKey(nodeID, key) }
+	}
+	return out, nil
 }
 
 func (h *Handler) validateNftablesTunnelState(entryNodeIDs []int64) error {
@@ -151,7 +172,7 @@ func (h *Handler) validateNftablesTunnelStateTx(tx *gorm.DB, entryNodeIDs []int6
 			}
 			return err
 		}
-		sshCfg, err := sshConfigFromModel(cfg)
+		sshCfg, err := h.sshConfigFromModel(cfg)
 		if err != nil {
 			return err
 		}
@@ -230,7 +251,7 @@ func (h *Handler) syncNftablesNode(nodeID int64, excludedForwardIDs ...int64) er
 	if err != nil {
 		return err
 	}
-	sshCfg, err := sshConfigFromModel(cfgModel)
+	sshCfg, err := h.sshConfigFromModel(cfgModel)
 	if err != nil {
 		return err
 	}
@@ -290,7 +311,7 @@ func (h *Handler) loadNftablesSSHConfig(nodeID int64) (runtimenft.SSHConfig, err
 		}
 		return runtimenft.SSHConfig{}, err
 	}
-	return sshConfigFromModel(cfg)
+	return h.sshConfigFromModel(cfg)
 }
 
 func (h *Handler) clearNftablesNode(nodeID int64) error {

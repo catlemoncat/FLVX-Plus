@@ -1,0 +1,42 @@
+# Weekly dependency updates for every ecosystem in this repository.
+# Go modules: go-backend, go-gost and go-gost/x are three separate modules.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /go-backend
+    schedule:
+      interval: weekly
+    groups:
+      go-backend:
+        patterns: ['*']
+  - package-ecosystem: gomod
+    directory: /go-gost
+    schedule:
+      interval: weekly
+    groups:
+      go-gost:
+        patterns: ['*']
+  - package-ecosystem: gomod
+    directory: /go-gost/x
+    schedule:
+      interval: weekly
+    groups:
+      go-gost-x:
+        patterns: ['*']
+  - package-ecosystem: npm
+    directory: /vite-frontend
+    schedule:
+      interval: weekly
+    groups:
+      vite-frontend:
+        patterns: ['*']
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directories:
+      - /go-backend
+      - /vite-frontend
+    schedule:
+      interval: weekly

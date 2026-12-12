@@ -10,7 +10,9 @@
 #   FLVX_REPO       仓库地址，默认 https://github.com/catlemoncat/FLVX-Plus.git
 #   FLVX_BRANCH     分支或标签，默认 main
 #   FLVX_DIR        安装目录，默认 /opt/flvx-plus
-#   PROXY_URL       自己的 GitHub 加速前缀（例如 https://mirror.example.com），默认直连
+#   PROXY_URL       自己的 GitHub 加速前缀（例如 https://mirror.example.com），默认直连。
+#                   只用于 git clone 本仓库，并写入 .env 的 FLVX_GITHUB_PROXY_URL / FLVX_GITHUB_PROXY_ENABLED
+#                   供面板的 GitHub 相关功能使用；不加速 Docker 镜像、Go 模块或 npm 依赖。
 #   LOW_MEMORY=1    低内存模式：使用随仓库发布的预编译前端/Agent（见 DEPLOY.md「低内存服务器」）
 #
 # 脚本只做三件事：确保 Docker 可用、把源码放到 FLVX_DIR、调用仓库自带的 deploy.sh。
@@ -83,9 +85,15 @@ ensure_tools() {
 ensure_docker() {
   if ! command -v docker >/dev/null 2>&1; then
     c_yellow "未检测到 Docker，正在通过官方脚本安装（get.docker.com）..."
-    curl -fsSL "$(maybe_proxy_url https://get.docker.com)" -o /tmp/get-docker.sh || curl -fsSL https://get.docker.com -o /tmp/get-docker.sh
-    $SUDO sh /tmp/get-docker.sh
-    rm -f /tmp/get-docker.sh
+    # 直连 get.docker.com（不是 GitHub，前缀代理既不支持也不应经手）；下载到私有临时文件再以 root 执行。
+    local tmp
+    tmp="$(mktemp)" || die "无法创建临时文件"
+    if ! curl -fsSL https://get.docker.com -o "$tmp"; then
+      rm -f "$tmp"
+      die "下载 get.docker.com 安装脚本失败，请手动安装 Docker 后重试"
+    fi
+    $SUDO sh "$tmp" || { rm -f "$tmp"; die "Docker 安装脚本执行失败"; }
+    rm -f "$tmp"
   fi
   if ! $SUDO docker info >/dev/null 2>&1; then
     c_yellow "启动 Docker 服务..."
@@ -112,8 +120,14 @@ fetch_source() {
   repo="$(maybe_proxy_url "$FLVX_REPO")"
   if [[ -d "$FLVX_DIR/.git" ]]; then
     c_green "更新源码 $FLVX_DIR ..."
-    (cd "$FLVX_DIR" && $SUDO git fetch --depth 1 origin "$FLVX_BRANCH" && $SUDO git checkout -q FETCH_HEAD -B "$FLVX_BRANCH") \
-      || c_yellow "git 更新失败，继续使用现有代码"
+    # 拉取失败必须中止：否则「更新」会悄悄用旧代码重建，用户却以为已经升级。
+    # 用 origin/<branch> 重建本地分支并设置上游，后续 deploy.sh update 里的 git pull --ff-only 才能工作。
+    (cd "$FLVX_DIR" \
+      && $SUDO git remote set-url origin "$repo" \
+      && $SUDO git fetch --depth 1 origin "+refs/heads/$FLVX_BRANCH:refs/remotes/origin/$FLVX_BRANCH" \
+      && $SUDO git checkout -q -B "$FLVX_BRANCH" "origin/$FLVX_BRANCH" \
+      && $SUDO git branch -q --set-upstream-to="origin/$FLVX_BRANCH" "$FLVX_BRANCH") \
+      || die "git 更新失败（分支/标签 $FLVX_BRANCH），已中止，现有部署未改动。请检查网络或 FLVX_REPO/PROXY_URL 设置"
   elif [[ -e "$FLVX_DIR" ]] && [[ -n "$(ls -A "$FLVX_DIR" 2>/dev/null)" ]]; then
     die "$FLVX_DIR 已存在且不是本项目的 git 仓库，请清空或通过 FLVX_DIR 指定其他目录"
   else
@@ -132,17 +146,47 @@ apply_low_memory() {
   c_yellow "低内存模式：需要 vite-frontend/dist 与 ./agent 预编译产物已放入 $FLVX_DIR（见 DEPLOY.md）"
 }
 
-run_deploy() { (cd "$FLVX_DIR" && $SUDO env PROXY_URL="$PROXY_URL" bash deploy.sh "$@"); }
+# PROXY_URL 只影响面板的 GitHub 相关功能（一键升级、FLVX_PLUS_AGENT_DIR 留空时的 Agent 下载），
+# 通过 .env 的 FLVX_GITHUB_PROXY_URL / FLVX_GITHUB_PROXY_ENABLED 传给面板；deploy.sh 本身不读取 PROXY_URL，
+# 也无法用它加速 Docker Hub、Go 模块或 npm。
+apply_github_proxy() {
+  [[ -n "$PROXY_URL" ]] || return 0
+  local env="$FLVX_DIR/.env" proxy="$PROXY_URL"
+  [[ -f "$env" ]] || { $SUDO cp "$FLVX_DIR/.env.example" "$env"; $SUDO chmod 600 "$env" || true; }
+  if [[ "$proxy" != http://* && "$proxy" != https://* ]]; then
+    proxy="https://$proxy"
+  fi
+  proxy="${proxy%/}"
+  set_env_value "$env" FLVX_GITHUB_PROXY_URL "$proxy"
+  set_env_value "$env" FLVX_GITHUB_PROXY_ENABLED "true"
+  c_yellow "已把 GitHub 加速代理 $proxy 写入 $env（FLVX_GITHUB_PROXY_URL / FLVX_GITHUB_PROXY_ENABLED）"
+}
+
+# 在 .env 中设置 KEY=VALUE（存在则整行替换，不存在则追加）；awk 改写以避免 / + = 被 sed 误解析
+set_env_value() {
+  local env="$1" key="$2" value="$3" tmp
+  tmp="$(mktemp)" || die "无法创建临时文件"
+  if grep -qE "^${key}=" "$env"; then
+    awk -v k="$key" -v v="$value" 'BEGIN{FS=OFS="="} $1==k {print k "=" v; next} {print}' "$env" >"$tmp"
+  else
+    cat "$env" >"$tmp"
+    printf '%s=%s\n' "$key" "$value" >>"$tmp"
+  fi
+  $SUDO cp "$tmp" "$env"
+  rm -f "$tmp"
+}
+
+run_deploy() { (cd "$FLVX_DIR" && $SUDO bash deploy.sh "$@"); }
 
 cmd_install() {
-  need_root; ensure_tools; ensure_docker; fetch_source; apply_low_memory
+  need_root; ensure_tools; ensure_docker; fetch_source; apply_low_memory; apply_github_proxy
   run_deploy install
 }
 
 cmd_update() {
   need_root; ensure_tools; ensure_docker
   [[ -d "$FLVX_DIR" ]] || die "未找到安装目录 $FLVX_DIR，请先安装"
-  fetch_source; apply_low_memory
+  fetch_source; apply_low_memory; apply_github_proxy
   run_deploy update
 }
 
@@ -198,7 +242,7 @@ case "${1:-}" in
   logs) need_root; run_deploy logs ;;
   backup) need_root; run_deploy backup ;;
   uninstall) cmd_uninstall ;;
-  -h|--help|help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//' ;;
+  -h|--help|help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//' ;;
   "") main_menu ;;
   *) die "未知命令：$1（bash panel_install.sh help 查看用法）" ;;
 esac

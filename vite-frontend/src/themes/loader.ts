@@ -19,8 +19,13 @@ import lightClean from "./light-clean";
 // Register all themes
 registerTheme(defaultTheme);
 registerTheme(lightClean);
-registerTheme(cyberpunkTheme);
 registerTheme(opsConsole);
+
+// The cyberpunk theme is a reference implementation for theme authors, not a
+// shipped theme: only expose it in the dev server.
+if (import.meta.env.DEV) {
+  registerTheme(cyberpunkTheme);
+}
 
 /*
  * ── ADDING YOUR OWN THEME ──────────────────────────────────────────────────

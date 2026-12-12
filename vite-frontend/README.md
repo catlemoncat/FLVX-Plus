@@ -1,50 +1,57 @@
-# Vite & HeroUI Template
+# vite-frontend
 
-This is a template for creating applications using Vite and HeroUI (v2).
+React dashboard for the FLVX forwarding panel.
 
-[Try it on CodeSandbox](https://githubbox.com/frontio-ai/vite-template)
+Stack: React 18, TypeScript, rolldown-vite (Rust-based Vite), Tailwind CSS v4,
+shadcn/radix primitives behind the `src/shadcn-bridge/heroui/*` facade,
+react-router 6, axios, framer-motion, vite-plugin-pwa.
 
-## Technologies Used
-
-- [Vite](https://vitejs.dev/guide/)
-- [HeroUI](https://heroui.com)
-- [Tailwind CSS](https://tailwindcss.com)
-- [Tailwind Variants](https://tailwind-variants.org)
-- [TypeScript](https://www.typescriptlang.org)
-- [Framer Motion](https://www.framer.com/motion)
-
-## How to Use
-
-To clone the project, run the following command:
+## Commands
 
 ```bash
-git clone https://github.com/frontio-ai/vite-template.git
+pnpm install              # Node 22.23.4+ (see package.json "engines")
+pnpm run dev              # dev server on http://0.0.0.0:3000, API from .env.development
+pnpm run build            # tsc && vite build -> dist/
+pnpm run lint             # eslint --fix
+pnpm test                 # vitest run (unit tests live next to the code: *.test.ts)
+pnpm run preview          # serve dist/ locally
 ```
 
-### Install dependencies
+`FLVX_DEBUG_BUILD=1 pnpm run build` produces an unminified build with
+sourcemaps for debugging production issues.
 
-You can use one of them `npm`, `yarn`, `pnpm`, `bun`, Example using `pnpm`:
+## Environment variables
 
-```bash
-pnpm install
-```
+Read by Vite at build time (`import.meta.env.*`):
 
-### Start development server
+| Variable | Purpose | Default |
+|----------|---------|---------|
+| `VITE_APP_VERSION` | Version shown in the sidebar / profile footer and compared against GitHub releases. Must contain numbers (e.g. `1.2.3`) for the update badge to work; labels such as `beta` or `dev` disable the check. | `beta` (`.env.production`) |
+| `VITE_GITHUB_REPO` | Repository whose releases are polled for the update badge (admins only, cached 6 h). | `https://github.com/catlemoncat/FLVX-Plus` |
+| `VITE_API_BASE` | Absolute API origin for the dev server. Leave unset in production: nginx proxies `/api/v1/`, `/flow/` and `/system-info` on the same origin. | unset |
 
-```bash
-pnpm run dev
-```
+Put local overrides in `.env.production.local` / `.env.development.local`
+(git-ignored).
 
-### Setup pnpm (optional)
+## Docker
 
-If you are using `pnpm`, you need to add the following code to your `.npmrc` file:
+- `Dockerfile` builds the bundle inside the image (node stage) and serves it
+  with nginx. Pass release metadata with
+  `--build-arg VITE_APP_VERSION=<tag> --build-arg VITE_GITHUB_REPO=<url>`;
+  unset args keep the committed `.env.production` values.
+- `Dockerfile.prebuilt` only copies an existing `dist/` into nginx, for
+  low-memory servers that cannot run the node build. Build locally first
+  (`pnpm install && pnpm run build`) and set
+  `FLVX_FRONTEND_DOCKERFILE=Dockerfile.prebuilt` for `deploy.sh`.
 
-```bash
-public-hoist-pattern[]=*@heroui/*
-```
+`nginx.conf` is shared by both images: SPA fallback, API/WebSocket proxying to
+`backend:6365`, cache headers and the security headers (CSP, nosniff, frame
+options, referrer policy).
 
-After modifying the `.npmrc` file, you need to run `pnpm install` again to ensure that the dependencies are installed correctly.
+## Conventions
 
-## License
-
-Licensed under the [MIT license](https://github.com/frontio-ai/vite-template/blob/main/LICENSE).
+- Raw JWT in the `Authorization` header (no `Bearer` prefix).
+- API envelope `{code, msg, data, ts}`; `code === 0` means success.
+- UI components come from `src/shadcn-bridge/heroui/*`; do not add
+  `@heroui/*` or `@nextui-org/*` packages.
+- `src/styles/globals.css` must keep importing `tailwind-theme.pcss`.

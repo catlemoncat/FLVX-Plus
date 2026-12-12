@@ -9,7 +9,12 @@ const CHANNEL_DEV: UpdateReleaseChannel = "dev";
 const stableVersionPattern = /^\d+(?:\.\d+)+$/;
 const testKeywordPattern = /(alpha|beta|rc)/i;
 
-const VERSION_CACHE_TTL_MS = 10 * 60 * 1000;
+// The GitHub release list changes rarely; one lookup per browser every few
+// hours is plenty and keeps the unauthenticated API quota (60/h per IP) safe
+// even on a panel with many admins behind one NAT.
+const VERSION_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+
+export const VERSION_CHECK_STORAGE_KEY = "flvx_version_check";
 
 type ReleaseItem = {
   tag_name?: string;
@@ -21,12 +26,84 @@ type LatestVersionCacheEntry = {
   expiresAt: number;
 };
 
+type PersistedVersionCache = Partial<
+  Record<UpdateReleaseChannel, LatestVersionCacheEntry>
+>;
+
 const latestVersionCache: Record<
   UpdateReleaseChannel,
   LatestVersionCacheEntry
 > = {
   stable: { value: null, expiresAt: 0 },
   dev: { value: null, expiresAt: 0 },
+};
+
+const readPersistedCache = (): PersistedVersionCache => {
+  if (typeof window === "undefined") {
+    return {};
+  }
+
+  try {
+    const raw = localStorage.getItem(VERSION_CHECK_STORAGE_KEY);
+
+    if (!raw) {
+      return {};
+    }
+
+    const parsed = JSON.parse(raw) as unknown;
+
+    return parsed && typeof parsed === "object"
+      ? (parsed as PersistedVersionCache)
+      : {};
+  } catch {
+    return {};
+  }
+};
+
+const readCachedLatestVersion = (
+  channel: UpdateReleaseChannel,
+  now: number,
+): LatestVersionCacheEntry | null => {
+  const inMemory = latestVersionCache[channel];
+
+  if (inMemory.expiresAt > now) {
+    return inMemory;
+  }
+
+  const persisted = readPersistedCache()[channel];
+
+  if (
+    persisted &&
+    typeof persisted.expiresAt === "number" &&
+    persisted.expiresAt > now &&
+    (persisted.value === null || typeof persisted.value === "string")
+  ) {
+    latestVersionCache[channel] = persisted;
+
+    return persisted;
+  }
+
+  return null;
+};
+
+const writeCachedLatestVersion = (
+  channel: UpdateReleaseChannel,
+  entry: LatestVersionCacheEntry,
+): void => {
+  latestVersionCache[channel] = entry;
+
+  if (typeof window === "undefined") {
+    return;
+  }
+
+  try {
+    const persisted = readPersistedCache();
+
+    persisted[channel] = entry;
+    localStorage.setItem(VERSION_CHECK_STORAGE_KEY, JSON.stringify(persisted));
+  } catch {
+    // localStorage unavailable (private mode, quota): in-memory cache suffices.
+  }
 };
 
 const normalizeChannel = (
@@ -113,6 +190,16 @@ const parseVersionParts = (version: string): VersionParts => {
   };
 };
 
+/**
+ * A version can only be compared against release tags when it carries at
+ * least one numeric component. Build labels such as "beta", "dev" or
+ * "plus-local" have none; comparing them would read as 0.0.0 and flag every
+ * release as an update.
+ */
+export const isComparableVersion = (version: string): boolean => {
+  return parseVersionParts(version).numbers.length > 0;
+};
+
 export const compareVersions = (left: string, right: string): number => {
   const a = parseVersionParts(left);
   const b = parseVersionParts(right);
@@ -162,9 +249,9 @@ export const getLatestVersionByChannel = async (
 ): Promise<string | null> => {
   const normalizedChannel = normalizeChannel(channel);
   const now = Date.now();
-  const cached = latestVersionCache[normalizedChannel];
+  const cached = readCachedLatestVersion(normalizedChannel, now);
 
-  if (cached.value && cached.expiresAt > now) {
+  if (cached) {
     return cached.value;
   }
 
@@ -174,43 +261,70 @@ export const getLatestVersionByChannel = async (
     return null;
   }
 
-  const response = await fetch(
-    `https://api.github.com/repos/${repoPath}/releases?per_page=50`,
-    {
-      headers: {
-        Accept: "application/vnd.github+json",
+  // Never let this reject: GitHub may be unreachable (blocked network, offline
+  // panel) and a failed version check must not surface as an unhandled error.
+  // A failure is remembered for the same TTL so the page does not retry on
+  // every navigation.
+  try {
+    const response = await fetch(
+      `https://api.github.com/repos/${repoPath}/releases?per_page=50`,
+      {
+        headers: {
+          Accept: "application/vnd.github+json",
+        },
       },
-    },
-  );
+    );
 
-  if (!response.ok) {
+    if (!response.ok) {
+      writeCachedLatestVersion(normalizedChannel, {
+        value: null,
+        expiresAt: now + VERSION_CACHE_TTL_MS,
+      });
+
+      return null;
+    }
+
+    const releases = (await response.json()) as unknown;
+    const candidateTags = (Array.isArray(releases) ? releases : [])
+      .filter(
+        (release): release is ReleaseItem =>
+          Boolean(release) &&
+          typeof release === "object" &&
+          !(release as ReleaseItem).draft &&
+          typeof (release as ReleaseItem).tag_name === "string",
+      )
+      .map((release) => (release.tag_name || "").trim())
+      .filter((tag) => releaseChannelFromTag(tag) === normalizedChannel);
+
+    const latest =
+      candidateTags.length > 0
+        ? candidateTags.sort((a, b) => compareVersions(b, a))[0]
+        : null;
+
+    writeCachedLatestVersion(normalizedChannel, {
+      value: latest,
+      expiresAt: now + VERSION_CACHE_TTL_MS,
+    });
+
+    return latest;
+  } catch {
+    writeCachedLatestVersion(normalizedChannel, {
+      value: null,
+      expiresAt: now + VERSION_CACHE_TTL_MS,
+    });
+
     return null;
   }
-
-  const releases = (await response.json()) as ReleaseItem[];
-  const candidateTags = releases
-    .filter((release) => !release.draft && typeof release.tag_name === "string")
-    .map((release) => (release.tag_name || "").trim())
-    .filter((tag) => releaseChannelFromTag(tag) === normalizedChannel);
-
-  if (candidateTags.length === 0) {
-    return null;
-  }
-
-  const latest = candidateTags.sort((a, b) => compareVersions(b, a))[0];
-
-  latestVersionCache[normalizedChannel] = {
-    value: latest,
-    expiresAt: now + VERSION_CACHE_TTL_MS,
-  };
-
-  return latest;
 };
 
 export const hasVersionUpdate = (
   currentVersion: string,
   latestVersion: string,
 ): boolean => {
+  if (!isComparableVersion(currentVersion)) {
+    return false;
+  }
+
   return (
     compareVersions(normalizeTag(currentVersion), normalizeTag(latestVersion)) <
     0

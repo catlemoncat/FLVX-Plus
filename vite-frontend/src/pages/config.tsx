@@ -5,11 +5,11 @@ import type {
 } from "@/api/types";
 
 import { useState, useEffect, useRef } from "react";
-import { SharedWorkspaceSettings } from "@/components/plus-shared-workspace";
 import { useNavigate } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import toast from "react-hot-toast";
 
+import { SharedWorkspaceSettings } from "@/components/plus-shared-workspace";
 import { useSystemUpgrade } from "@/hooks/use-system-upgrade";
 import { upgradeMessage } from "@/utils/system-upgrade-monitor";
 import { Button } from "@/shadcn-bridge/heroui/button";
@@ -40,6 +40,7 @@ import {
   checkSystemUpgrade,
   type AnnouncementData,
 } from "@/api";
+import { extractApiErrorMessage } from "@/api/error-message";
 import { BackIcon, SettingsIcon } from "@/components/icons";
 import { ThemeSettings } from "@/components/theme-settings";
 import { isAdmin } from "@/utils/auth";
@@ -1213,6 +1214,7 @@ export default function ConfigPage() {
 
         return (
           <Input
+            autoComplete={item.secret ? "new-password" : undefined}
             classNames={{
               input: "text-sm",
               inputWrapper: isChanged
@@ -1239,7 +1241,6 @@ export default function ConfigPage() {
             placeholder={item.placeholder}
             size="md"
             step={isTunnelQualityInterval ? 1 : undefined}
-            autoComplete={item.secret ? "new-password" : undefined}
             type={
               isTunnelQualityInterval
                 ? "number"
@@ -1317,8 +1318,8 @@ export default function ConfigPage() {
       await exportBackup(exportTypes);
       toast.success("导出成功");
       setExportSelectorOpen(false);
-    } catch {
-      toast.error("导出失败，请重试");
+    } catch (error) {
+      toast.error(extractApiErrorMessage(error, "导出失败，请重试"));
     } finally {
       setExporting(false);
     }
@@ -1505,14 +1506,19 @@ export default function ConfigPage() {
         </div>
       </div>
 
-      {isAdmin() && <div className="mb-6"><SharedWorkspaceSettings /></div>}
+      {isAdmin() && (
+        <div className="mb-6">
+          <SharedWorkspaceSettings />
+        </div>
+      )}
       <Card className="shadow-md mb-6">
         <CardHeader className="pb-6">
           <div className="flex items-center w-full">
             <div>
               <h2 className="text-xl font-semibold">品牌设置</h2>
               <p className="text-sm text-gray-600 dark:text-gray-400">
-                自定义站点名称、导航 Logo 和浏览器标签图标，修改后点「保存配置」生效，登录页也会同步显示
+                自定义站点名称、导航 Logo
+                和浏览器标签图标，修改后点「保存配置」生效，登录页也会同步显示
               </p>
             </div>
           </div>
@@ -1548,7 +1554,8 @@ export default function ConfigPage() {
             <div>
               <h2 className="text-xl font-semibold">商业版授权</h2>
               <p className="text-sm text-gray-600 dark:text-gray-400">
-                上游 FLVX 的商业授权。站名、Logo、图标已在上方「品牌设置」中开放，
+                上游 FLVX
+                的商业授权。站名、Logo、图标已在上方「品牌设置」中开放，
                 此处只用于隐藏页面底部的 FLVX 版权信息
               </p>
             </div>
@@ -1588,9 +1595,7 @@ export default function ConfigPage() {
           {configs.is_commercial === "true" && (
             <div className="space-y-6">
               <Divider className="my-2" />
-              <h3 className="text-md font-medium text-default-700">
-                页脚版权
-              </h3>
+              <h3 className="text-md font-medium text-default-700">页脚版权</h3>
               {CONFIG_ITEMS.filter((item) =>
                 ["hide_footer_brand"].includes(item.key),
               ).map((item) => (

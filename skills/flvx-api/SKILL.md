@@ -18,7 +18,7 @@ Operate FLVX panel through REST API. All endpoints use POST method and return JS
 
 | Tool | Installation | Notes |
 |------|--------------|-------|
-| **OpenCode** | `npm i -g @flvx/skill-api` or `ln -s . ~/.agents/skills/flvx-api` | Auto-loads from `~/.agents/skills/` |
+| **OpenCode** | `npm run link` in this directory, or `ln -s "$(pwd)" ~/.agents/skills/flvx-api` (not published to npm) | Auto-loads from `~/.agents/skills/` |
 | **OpenClaw** | Same as OpenCode | Compatible skill format |
 | **Claude Code** | Copy SKILL.md to CLAUDE.md or `~/.claude/CLAUDE.md` | Uses context file instead of skills |
 

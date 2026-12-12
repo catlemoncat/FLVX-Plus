@@ -59,8 +59,16 @@ func TestBoundedAndExpiry(t *testing.T) {
 			t.Fatal(i)
 		}
 	}
-	if ok, _ := g.AllowAccount("127.0.0.1:1", "overflow", now); ok {
-		t.Fatal("unbounded map")
+	// A full table evicts instead of refusing: a flood of distinct accounts must
+	// not lock every real user out, and the table must still stay bounded.
+	if ok, _ := g.AllowAccount("127.0.0.1:1", "overflow", now); !ok {
+		t.Fatal("new key refused while table full")
+	}
+	g.mu.Lock()
+	size := len(g.entries)
+	g.mu.Unlock()
+	if size > maxEntries {
+		t.Fatalf("unbounded map: %d entries", size)
 	}
 	if ok, _ := g.AllowAccount("127.0.0.1:1", "overflow", now.Add(Window)); !ok {
 		t.Fatal("expired entries not removed")

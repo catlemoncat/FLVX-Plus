@@ -2,6 +2,8 @@ package handler
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -40,12 +42,21 @@ func TestDownloadReleaseAssetUsesGithubProxyWhenEnabled(t *testing.T) {
 	originalGet := systemUpgradeHTTPGet
 	defer func() { systemUpgradeHTTPGet = originalGet }()
 
-	var gotURL string
+	composeBody := "services:\n  backend:\n    image: test\n"
+	composeSum := sha256.Sum256([]byte(composeBody))
+	var gotURL, gotChecksumURL string
 	systemUpgradeHTTPGet = func(client *http.Client, url string) (*http.Response, error) {
+		if strings.HasSuffix(url, ".sha256") {
+			gotChecksumURL = url
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(hex.EncodeToString(composeSum[:]) + "  docker-compose-v4.yml\n")),
+			}, nil
+		}
 		gotURL = url
 		return &http.Response{
 			StatusCode: http.StatusOK,
-			Body:       io.NopCloser(strings.NewReader("services:\n  backend:\n    image: test\n")),
+			Body:       io.NopCloser(strings.NewReader(composeBody)),
 		}, nil
 	}
 
@@ -68,6 +79,44 @@ func TestDownloadReleaseAssetUsesGithubProxyWhenEnabled(t *testing.T) {
 	wantURL := "https://proxy.example.com/https://example.invalid/catlemoncat/FLVX-Plus/releases/download/2.1.9/docker-compose-v4.yml"
 	if gotURL != wantURL {
 		t.Fatalf("download URL = %q, want %q", gotURL, wantURL)
+	}
+	// The checksum must never go through the proxy.
+	wantChecksumURL := "https://example.invalid/catlemoncat/FLVX-Plus/releases/download/2.1.9/docker-compose-v4.yml.sha256"
+	if gotChecksumURL != wantChecksumURL {
+		t.Fatalf("checksum URL = %q, want %q", gotChecksumURL, wantChecksumURL)
+	}
+}
+
+func TestDownloadReleaseAssetRejectsChecksumMismatch(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "test.db")
+	repoStore, err := repo.Open(dbPath)
+	if err != nil {
+		t.Fatalf("repo.Open() error = %v", err)
+	}
+	defer repoStore.Close()
+
+	originalBase := systemUpgradeReleaseBaseURL
+	systemUpgradeReleaseBaseURL = "https://example.invalid"
+	t.Cleanup(func() { systemUpgradeReleaseBaseURL = originalBase })
+	originalGet := systemUpgradeHTTPGet
+	defer func() { systemUpgradeHTTPGet = originalGet }()
+	systemUpgradeHTTPGet = func(client *http.Client, url string) (*http.Response, error) {
+		if strings.HasSuffix(url, ".sha256") {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(strings.Repeat("0", 64) + "  docker-compose-v4.yml\n")),
+			}, nil
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader("services:\n  backend:\n    image: tampered\n")),
+		}, nil
+	}
+
+	h := &Handler{repo: repoStore}
+	_, err = h.downloadReleaseAsset("2.1.9", "docker-compose-v4.yml")
+	if err == nil || !strings.Contains(err.Error(), "校验失败") {
+		t.Fatalf("downloadReleaseAsset() error = %v, want checksum mismatch", err)
 	}
 }
 

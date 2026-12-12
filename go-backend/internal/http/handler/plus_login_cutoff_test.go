@@ -8,8 +8,13 @@ import (
 func TestPlusLoginIssueTimeKeepsNowWhenPastCutoff(t *testing.T) {
 	now := time.Now()
 	got, ok := plusLoginIssueTime(now, now.UnixMilli()-1)
-	if !ok || !got.Equal(now) {
-		t.Fatalf("expected unchanged issue time, got %v ok=%v", got, ok)
+	// The helper re-reads the wall clock (bcrypt may have taken a while), so
+	// the result is "now or slightly later", never earlier and never a wait.
+	if !ok || got.Before(now) {
+		t.Fatalf("expected issue time at or after now, got %v ok=%v", got, ok)
+	}
+	if got.Sub(now) > 200*time.Millisecond {
+		t.Fatalf("expected no wait when the cutoff is in the past, waited %v", got.Sub(now))
 	}
 }
 

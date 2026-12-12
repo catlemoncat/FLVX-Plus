@@ -66,18 +66,85 @@ export default function AdminLayout({
   // 菜单项配置
   const iconClass = "h-[18px] w-[18px]";
   const menuItems: MenuItem[] = [
-    { path: "/dashboard", label: "仪表盘", section: "工作台", icon: <LayoutDashboard className={iconClass} strokeWidth={1.9} /> },
-    { path: "/profile", label: "个人资料", section: "工作台", icon: <UserRound className={iconClass} strokeWidth={1.9} /> },
-    { path: "/forward", label: "转发管理", section: "工作台", icon: <ArrowLeftRight className={iconClass} strokeWidth={1.9} /> },
-    { path: "/tunnel", label: "隧道管理", section: "工作台", adminOnly: true, icon: <Network className={iconClass} strokeWidth={1.9} /> },
-    { path: "/node", label: "节点管理", section: "工作台", adminOnly: true, icon: <Server className={iconClass} strokeWidth={1.9} /> },
-    { path: "/user", label: "用户管理", section: "工作台", adminOnly: true, icon: <Users className={iconClass} strokeWidth={1.9} /> },
-    { path: "/limit", label: "限速管理", section: "工作台", adminOnly: true, icon: <Gauge className={iconClass} strokeWidth={1.9} /> },
-    { path: "/topology", label: "链路画布", section: "高级网络", icon: <Waypoints className={iconClass} strokeWidth={1.9} /> },
-    { path: "/group", label: "分组权限", section: "高级网络", adminOnly: true, icon: <UsersRound className={iconClass} strokeWidth={1.9} /> },
-    { path: "/panel-sharing", label: "面板共享", section: "高级网络", adminOnly: true, icon: <Share2 className={iconClass} strokeWidth={1.9} /> },
-    { path: "/monitor", label: "服务器监控", section: "运营管理", icon: <Activity className={iconClass} strokeWidth={1.9} /> },
-    { path: "/config", label: "系统设置", section: "运营管理", adminOnly: true, icon: <Settings className={iconClass} strokeWidth={1.9} /> },
+    {
+      path: "/dashboard",
+      label: "仪表盘",
+      section: "工作台",
+      icon: <LayoutDashboard className={iconClass} strokeWidth={1.9} />,
+    },
+    {
+      path: "/profile",
+      label: "个人资料",
+      section: "工作台",
+      icon: <UserRound className={iconClass} strokeWidth={1.9} />,
+    },
+    {
+      path: "/forward",
+      label: "转发管理",
+      section: "工作台",
+      icon: <ArrowLeftRight className={iconClass} strokeWidth={1.9} />,
+    },
+    {
+      path: "/tunnel",
+      label: "隧道管理",
+      section: "工作台",
+      adminOnly: true,
+      icon: <Network className={iconClass} strokeWidth={1.9} />,
+    },
+    {
+      path: "/node",
+      label: "节点管理",
+      section: "工作台",
+      adminOnly: true,
+      icon: <Server className={iconClass} strokeWidth={1.9} />,
+    },
+    {
+      path: "/user",
+      label: "用户管理",
+      section: "工作台",
+      adminOnly: true,
+      icon: <Users className={iconClass} strokeWidth={1.9} />,
+    },
+    {
+      path: "/limit",
+      label: "限速管理",
+      section: "工作台",
+      adminOnly: true,
+      icon: <Gauge className={iconClass} strokeWidth={1.9} />,
+    },
+    {
+      path: "/topology",
+      label: "链路画布",
+      section: "高级网络",
+      icon: <Waypoints className={iconClass} strokeWidth={1.9} />,
+    },
+    {
+      path: "/group",
+      label: "分组权限",
+      section: "高级网络",
+      adminOnly: true,
+      icon: <UsersRound className={iconClass} strokeWidth={1.9} />,
+    },
+    {
+      path: "/panel-sharing",
+      label: "面板共享",
+      section: "高级网络",
+      adminOnly: true,
+      icon: <Share2 className={iconClass} strokeWidth={1.9} />,
+    },
+    {
+      path: "/monitor",
+      label: "服务器监控",
+      section: "运营管理",
+      icon: <Activity className={iconClass} strokeWidth={1.9} />,
+    },
+    {
+      path: "/config",
+      label: "系统设置",
+      section: "运营管理",
+      adminOnly: true,
+      icon: <Settings className={iconClass} strokeWidth={1.9} />,
+    },
   ];
 
   useEffect(() => {
@@ -257,7 +324,9 @@ export default function AdminLayout({
         {/* 菜单导航 */}
         <nav className="flex-1 overflow-y-auto overflow-x-hidden px-4 pb-4 scrollbar-hide">
           {MENU_SECTIONS.map((section) => {
-            const items = filteredMenuItems.filter((m) => m.section === section);
+            const items = filteredMenuItems.filter(
+              (m) => m.section === section,
+            );
 
             if (!items.length) return null;
 
@@ -292,7 +361,9 @@ export default function AdminLayout({
                           <span className="flex h-5 w-5 flex-shrink-0 items-center justify-center">
                             {item.icon}
                           </span>
-                          {showLabels && <span className="truncate">{item.label}</span>}
+                          {showLabels && (
+                            <span className="truncate">{item.label}</span>
+                          )}
                         </button>
                       </li>
                     );
@@ -322,7 +393,11 @@ export default function AdminLayout({
               type="button"
               onClick={toggleCollapse}
             >
-              {isCollapsed ? <ChevronsRight className="h-4 w-4" /> : <ChevronsLeft className="h-4 w-4" />}
+              {isCollapsed ? (
+                <ChevronsRight className="h-4 w-4" />
+              ) : (
+                <ChevronsLeft className="h-4 w-4" />
+              )}
             </button>
           )}
         </div>
@@ -345,22 +420,33 @@ export default function AdminLayout({
                 <Menu className="h-[18px] w-[18px]" />
               </button>
             )}
-            <nav aria-label="面包屑" className="flex min-w-0 items-center gap-1.5 text-[13px] text-default-500">
+            <nav
+              aria-label="面包屑"
+              className="flex min-w-0 items-center gap-1.5 text-[13px] text-default-500"
+            >
               <span className="hidden sm:inline">{crumbSection}</span>
               <ChevronRight className="hidden h-3.5 w-3.5 sm:inline" />
-              <b className="truncate font-semibold text-foreground">{crumbTitle}</b>
+              <b className="truncate font-semibold text-foreground">
+                {crumbTitle}
+              </b>
             </nav>
           </div>
           <div className="flex items-center gap-3">{themeButton}</div>
         </header>
 
         {/* 主内容 */}
-        <main className={`flex-1 ${isFullBleed ? "overflow-hidden" : "overflow-y-auto"}`}>
+        <main
+          className={`flex-1 ${isFullBleed ? "overflow-hidden" : "overflow-y-auto"}`}
+        >
           <AnimatePresence mode="wait">
             <motion.div
               key={location.pathname}
               animate={{ opacity: 1, y: 0 }}
-              className={isFullBleed ? "h-full w-full" : "mx-auto h-full w-full max-w-[1560px] lg:px-4 lg:py-3"}
+              className={
+                isFullBleed
+                  ? "h-full w-full"
+                  : "mx-auto h-full w-full max-w-[1560px] lg:px-4 lg:py-3"
+              }
               exit={{ opacity: 0, y: -4 }}
               initial={{ opacity: 0, y: 6 }}
               transition={{ duration: 0.18, ease: [0.25, 0.46, 0.45, 0.94] }}
@@ -370,7 +456,6 @@ export default function AdminLayout({
           </AnimatePresence>
         </main>
       </div>
-
     </div>
   );
 }

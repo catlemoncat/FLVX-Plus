@@ -99,14 +99,10 @@ func TestOpenRCCommandsCleanStageOnHelperExecFailure(t *testing.T) {
 			// production code too. Only the installation path points to an isolated dir.
 			reporter := &WebSocketReporter{upgradeBinaryPath: binary}
 			fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/checksum" {
-					fmt.Fprint(w, abcSHA256)
-				} else {
-					fmt.Fprint(w, "abc")
-				}
+				fmt.Fprint(w, "abc")
 			}))
 			defer fixture.Close()
-			response := routeAgentOperation(t, reporter, operation, map[string]string{"downloadUrl": fixture.URL + "/binary", "checksumUrl": fixture.URL + "/checksum"})
+			response := routeAgentOperation(t, reporter, operation, upgradeCommandData(fixture.URL+"/binary"))
 			if response.Success || !strings.Contains(response.Message, "/bin/sh") || !strings.Contains(response.Message, "no such file") {
 				t.Fatalf("expected real helper exec failure, got %+v", response)
 			}

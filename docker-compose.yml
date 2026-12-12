@@ -76,6 +76,11 @@ services:
       # 低内存服务器（<1 GB）编译不过前端时，在 .env 设置
       # FLVX_FRONTEND_DOCKERFILE=Dockerfile.prebuilt，直接打包已上传的 vite-frontend/dist
       dockerfile: ${FLVX_FRONTEND_DOCKERFILE:-Dockerfile}
+      args:
+        # 页面显示的版本号与「关于」里的仓库链接。deploy.sh 会按 .env 的 FLVX_VERSION →
+        # git describe → dev 的顺序导出 VITE_APP_VERSION；手动 docker compose 时可自行 export。
+        VITE_APP_VERSION: ${VITE_APP_VERSION:-dev}
+        VITE_GITHUB_REPO: ${VITE_GITHUB_REPO:-https://github.com/catlemoncat/FLVX-Plus}
     image: flvx-plus/frontend:local
     container_name: flvx-plus-frontend
     restart: unless-stopped

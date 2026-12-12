@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"go-backend/internal/security"
 	"go-backend/internal/store/model"
 )
 
@@ -69,7 +70,19 @@ func TestFlowUploadInsertsTunnelMetrics(t *testing.T) {
 		"d": 100,
 	}})
 
-	req := httptest.NewRequest(http.MethodPost, "/flow/upload?secret="+node.Secret, bytes.NewReader(body))
+	// Reports must be encrypted with the node secret and carry the secret in the
+	// X-Node-Secret header; plaintext bodies and query-string secrets are legacy.
+	crypto, err := security.NewAESCrypto(node.Secret)
+	if err != nil {
+		t.Fatalf("aes: %v", err)
+	}
+	sealed, err := crypto.Encrypt(body)
+	if err != nil {
+		t.Fatalf("encrypt: %v", err)
+	}
+	envelope, _ := json.Marshal(map[string]interface{}{"encrypted": true, "data": sealed, "timestamp": time.Now().Unix()})
+	req := httptest.NewRequest(http.MethodPost, "/flow/upload", bytes.NewReader(envelope))
+	req.Header.Set("X-Node-Secret", node.Secret)
 	res := httptest.NewRecorder()
 	router.ServeHTTP(res, req)
 

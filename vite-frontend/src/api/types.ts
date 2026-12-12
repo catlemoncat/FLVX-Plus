@@ -351,6 +351,8 @@ export interface NodeSshConfigMutationPayload {
   privateKey?: string;
   passphrase?: string;
   sudoMode?: "none" | "sudo" | "sudo_su";
+  /** Clear the SSH host key pinned on first connection (TOFU) so the next connection re-records it. */
+  resetHostKey?: boolean;
 }
 
 export interface TunnelChainNodePayload {

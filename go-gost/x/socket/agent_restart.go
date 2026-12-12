@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -34,7 +35,7 @@ func detectAgentServiceManager(alpine, systemd bool, lookup func(string) (string
 	return agentServiceManager{kind: "openrc", control: control}, nil
 }
 
-func (w *WebSocketReporter) agentRestartLauncher(cleanLegacy bool) (func(string, string) error, error) {
+func (w *WebSocketReporter) agentRestartLauncher() (func(string, string) error, error) {
 	// Existing per-reporter seam is also used by checksum-only tests.
 	if w.startUpgradeRestart != nil {
 		return w.startUpgradeRestart, nil
@@ -57,7 +58,7 @@ func (w *WebSocketReporter) agentRestartLauncher(cleanLegacy bool) (func(string,
 		}
 	}
 	return func(staged, binary string) error {
-		script := buildManagedAgentRestartScript(manager, staged, binary, cleanLegacy)
+		script := buildManagedAgentRestartScript(manager, staged, binary)
 		if manager.kind == "systemd" {
 			// Wait only for submission, never for helper completion. A separate unit is
 			// essential: systemctl stop kills every process in the agent's cgroup.
@@ -75,7 +76,19 @@ func (w *WebSocketReporter) agentRestartLauncher(cleanLegacy bool) (func(string,
 
 func shellQuote(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'" }
 
-func buildManagedAgentRestartScript(manager agentServiceManager, staged, binary string, cleanLegacy bool) string {
+// Post-upgrade health: the new binary must be reported active on every one
+// of these checks before the upgrade counts as successful. A process that
+// crashes a few seconds after start (bad config migration, missing library)
+// is caught and reverted instead of leaving the node offline.
+const (
+	agentHealthChecks        = 3
+	agentHealthCheckInterval = 5 // seconds
+)
+
+// buildManagedAgentRestartScript builds the helper shell script that swaps the
+// staged binary into place and restarts the agent service. It touches nothing
+// but the agent's own binary, its .old backup and the flux_agent service.
+func buildManagedAgentRestartScript(manager agentServiceManager, staged, binary string) string {
 	control := shellQuote(manager.control)
 	stop, start := control+" stop flux_agent", control+" start flux_agent"
 	active := control + " is-active --quiet flux_agent"
@@ -83,20 +96,19 @@ func buildManagedAgentRestartScript(manager agentServiceManager, staged, binary 
 		stop, start = control+" flux_agent stop", control+" flux_agent start"
 		active = control + " flux_agent status >/dev/null 2>&1"
 	}
-	legacy := ""
-	if manager.kind == "systemd" && cleanLegacy {
-		legacy = `legacy_service=''; for service_file in /etc/systemd/system/gost.service /lib/systemd/system/gost.service /usr/lib/systemd/system/gost.service; do if [ -f "$service_file" ] && grep -Fq "WorkingDirectory=/etc/gost" "$service_file" && (grep -Fq "ExecStart=/etc/gost/gost" "$service_file" || (grep -Fq "ExecStart=/usr/local/bin/gost" "$service_file" && [ -f /etc/gost/config.json ] && [ -f /etc/gost/gost.json ])); then legacy_service="$service_file"; break; fi; done; if [ -n "$legacy_service" ]; then (` + control + ` stop gost 2>/dev/null || true); (` + control + ` disable gost 2>/dev/null || true); rm -f /usr/local/bin/gost /etc/gost/gost "$legacy_service"; (` + control + ` daemon-reload 2>/dev/null || true); fi; `
-	}
 	// The caller owns staging until launch. Afterwards the helper always removes
 	// it, including stop/replace failures. Never truncate the running executable.
-	// After a successful replacement the helper waits for the service to come
-	// up. A binary that passed the checksum but cannot run here (wrong arch,
+	// After a successful replacement the helper watches the service for a while.
+	// A binary that passed the checksum but cannot run here (wrong arch,
 	// startup crash) is swapped back for the .old backup so the node never stays
 	// offline waiting for a RollbackAgent command it can no longer receive.
 	quotedBinary := shellQuote(binary)
-	verify := "sleep 3; if " + active + "; then exit 0; fi; " +
+	healthy := "healthy=0; i=0; while [ \"$i\" -lt " + strconv.Itoa(agentHealthChecks) + " ]; do sleep " + strconv.Itoa(agentHealthCheckInterval) + "; " +
+		"if " + active + "; then healthy=$((healthy+1)); else break; fi; i=$((i+1)); done; " +
+		"if [ \"$healthy\" -ge " + strconv.Itoa(agentHealthChecks) + " ]; then exit 0; fi; "
+	verify := healthy +
 		"if [ -f " + shellQuote(binary+".old") + " ]; then " + stop + " >/dev/null 2>&1; mv -f -- " + shellQuote(binary+".old") + " " + quotedBinary + "; " + start + "; fi; exit 70"
-	return "trap " + shellQuote("rm -f -- "+shellQuote(staged)) + " EXIT; sleep 1; " + stop + " || exit $?; " + legacy +
+	return "trap " + shellQuote("rm -f -- "+shellQuote(staged)) + " EXIT; sleep 1; " + stop + " || exit $?; " +
 		"if [ ! -d " + quotedBinary + " ] && mv -f -- " + shellQuote(staged) + " " + quotedBinary + "; then " + start + " || exit $?; " + verify + "; else status=$?; " + start + "; exit \"$status\"; fi"
 }
 

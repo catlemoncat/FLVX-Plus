@@ -22,6 +22,11 @@ Forwarding agent (forked GOST v3). Uses local `x/` module via `replace github.co
 
 - Don't edit `x/internal/util/grpc/proto/*.pb.go` (generated protobuf).
 
+## Licensing
+
+- Upstream go-gost/gost and go-gost/x are MIT (`LICENSE` in this directory, copied verbatim from upstream); keep it when redistributing.
+- Fork modifications follow the repository license (GPL-3.0, root `LICENSE`); see root `NOTICE`.
+
 ## Commands
 
 ```bash

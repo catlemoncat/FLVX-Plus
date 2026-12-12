@@ -26,7 +26,9 @@ function getPayloadFromToken(token: string): JWTPayload | null {
 
     const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
     const encodedPayload = base64.padEnd(Math.ceil(base64.length / 4) * 4, "=");
-    const bytes = Uint8Array.from(atob(encodedPayload), (char) => char.charCodeAt(0));
+    const bytes = Uint8Array.from(atob(encodedPayload), (char) =>
+      char.charCodeAt(0),
+    );
     const decodedPayload = new TextDecoder().decode(bytes);
 
     return JSON.parse(decodedPayload) as JWTPayload;

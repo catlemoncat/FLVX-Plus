@@ -116,6 +116,7 @@ type NodeSSHConfig struct {
 	Password    sql.NullString `gorm:"type:text"`
 	PrivateKey  sql.NullString `gorm:"column:private_key;type:text"`
 	Passphrase  sql.NullString `gorm:"type:text"`
+	HostKey     sql.NullString `gorm:"column:host_key;type:text"`
 	SudoMode    string         `gorm:"column:sudo_mode;type:varchar(20);not null;default:'none'"`
 	CreatedTime int64          `gorm:"column:created_time;not null"`
 	UpdatedTime int64          `gorm:"column:updated_time;not null"`

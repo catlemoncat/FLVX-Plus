@@ -75,6 +75,7 @@
 ## 五、值得关注但本轮未修改的点
 
 1. **节点安装命令使用上游 `Sagit-chu/flvx` 的安装脚本，默认经第三方加速 `gcode.hostcentral.cc` 下载**（`upgrade.go` 中 `defaultGithubProxyEnabled = true`）。在 `FLVX_PLUS_RELEASE_MANAGED=1` 下面板自升级已被禁用，但节点安装/升级仍指向上游发布与第三方镜像。可以在网站设置里关闭 GitHub 加速；是否改为自有发布源属于产品决策，本轮未改。
+   > 已被取代：当前版本默认由面板自托管分发 Agent，GitHub 发布源为本仓库 `catlemoncat/FLVX-Plus`，加速默认关闭且不内置任何镜像地址（见 README「GitHub 发布源与加速」）。
 2. **重连后的重新下发会连续执行两次**（Agent 日志中同一批 `UpdateService` 出现两轮），结果正确，只是多一次下发。上游逻辑，未改。
 3. **登录页加载时调用约 40 次 `/public/config/get`**（逐个读取配置项），功能正常，属于上游前端写法。
 4. **监控页"开机时长"按小时取整**：在线 17 分钟显示为"0 小时"，节点页显示正确。上游显示问题。

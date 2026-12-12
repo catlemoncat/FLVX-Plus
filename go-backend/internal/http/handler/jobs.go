@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"log"
+	"runtime/debug"
 	"time"
 )
 
@@ -42,8 +43,21 @@ func (h *Handler) StartBackgroundJobs() {
 		func(ctx context.Context) { defer h.jobsWG.Done(); h.dnsMonitor.Run(ctx) },
 	} {
 		h.jobsWG.Add(1)
-		go job(ctx)
+		go runJobRecovering(job, ctx)
 	}
+}
+
+// runJobRecovering runs a background loop and turns a panic into a log line.
+// Only HTTP handlers have the recover middleware; without this, one bad metric
+// or a nil map in a maintenance job would take the whole panel down. The job's
+// own deferred jobsWG.Done still runs because the panic unwinds through it.
+func runJobRecovering(job func(context.Context), ctx context.Context) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("background job panicked (job stopped, panel keeps running): %v\n%s", r, debug.Stack())
+		}
+	}()
+	job(ctx)
 }
 
 // runtimeContext returns the context that bounds event-driven background work
@@ -353,7 +367,9 @@ func (h *Handler) runStatisticsFlowJob(now time.Time) {
 
 	nowMs := now.UnixMilli()
 	cutoffMs := nowMs - int64((48*time.Hour)/time.Millisecond)
-	_ = h.repo.PurgeOldStatisticsFlows(cutoffMs)
+	if err := h.repo.PurgeOldStatisticsFlows(cutoffMs); err != nil {
+		log.Printf("statistics flow job: purge failed: %v", err)
+	}
 
 	hourMark := now.Truncate(time.Hour)
 	hourText := hourMark.Format("15:04")
@@ -361,6 +377,7 @@ func (h *Handler) runStatisticsFlowJob(now time.Time) {
 
 	users, err := h.repo.ListAllUserFlowSnapshots()
 	if err != nil {
+		log.Printf("statistics flow job: list users failed: %v", err)
 		return
 	}
 
@@ -382,7 +399,9 @@ func (h *Handler) runStatisticsFlowJob(now time.Time) {
 			}
 		}
 
-		_ = h.repo.CreateStatisticsFlow(user.UserID, increment, currentTotal, hourText, createdTime)
+		if err := h.repo.CreateStatisticsFlow(user.UserID, increment, currentTotal, hourText, createdTime); err != nil {
+			log.Printf("statistics flow job: record failed user_id=%d: %v", user.UserID, err)
+		}
 	}
 }
 
@@ -401,37 +420,53 @@ func (h *Handler) resetMonthlyFlow(now time.Time) {
 	currentDay := now.Day()
 	lastDay := time.Date(now.Year(), now.Month()+1, 0, 0, 0, 0, 0, now.Location()).Day()
 
-	_ = h.repo.ResetUserMonthlyFlow(currentDay, lastDay)
-	_ = h.repo.ResetUserTunnelMonthlyFlow(currentDay, lastDay)
+	// These run once a day; a silent failure means a user's monthly counter
+	// never resets or an expired account stays enabled with nothing in the log.
+	if err := h.repo.ResetUserMonthlyFlow(currentDay, lastDay); err != nil {
+		log.Printf("monthly reset: user flow reset failed: %v", err)
+	}
+	if err := h.repo.ResetUserTunnelMonthlyFlow(currentDay, lastDay); err != nil {
+		log.Printf("monthly reset: user tunnel flow reset failed: %v", err)
+	}
 }
 
 func (h *Handler) disableExpiredUsers(nowMs int64) {
 	userIDs, err := h.repo.ListExpiredActiveUserIDs(nowMs)
 	if err != nil {
+		log.Printf("expiry job: list expired users failed: %v", err)
 		return
 	}
 
 	for _, userID := range userIDs {
 		forwards, err := h.listActiveForwardsByUser(userID)
-		if err == nil {
+		if err != nil {
+			log.Printf("expiry job: list forwards failed user_id=%d: %v", userID, err)
+		} else {
 			h.pauseForwardRecords(forwards, nowMs)
 		}
-		_ = h.repo.DisableUser(userID)
+		if err := h.repo.DisableUser(userID); err != nil {
+			log.Printf("expiry job: disable user failed user_id=%d: %v", userID, err)
+		}
 	}
 }
 
 func (h *Handler) disableExpiredUserTunnels(nowMs int64) {
 	items, err := h.repo.ListExpiredActiveUserTunnels(nowMs)
 	if err != nil {
+		log.Printf("expiry job: list expired user tunnels failed: %v", err)
 		return
 	}
 
 	for _, item := range items {
 		forwards, err := h.listActiveForwardsByUserTunnel(item.UserID, item.TunnelID)
-		if err == nil {
+		if err != nil {
+			log.Printf("expiry job: list forwards failed user_id=%d tunnel_id=%d: %v", item.UserID, item.TunnelID, err)
+		} else {
 			h.pauseForwardRecords(forwards, nowMs)
 		}
-		_ = h.repo.DisableUserTunnel(item.ID)
+		if err := h.repo.DisableUserTunnel(item.ID); err != nil {
+			log.Printf("expiry job: disable user tunnel failed id=%d: %v", item.ID, err)
+		}
 	}
 }
 

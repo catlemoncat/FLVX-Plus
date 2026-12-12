@@ -3,3 +3,9 @@ gost_*
 gost-*
 *.sha256
 *.exe
+# The binary patterns above must never hide source: the generated gRPC stubs
+# live in x/internal/util/grpc/proto/gost_grpc.pb.go and were missing from the
+# repository because of them, which broke every agent build.
+!**/*.go
+!**/*.proto
+!**/*.sh

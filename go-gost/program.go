@@ -230,6 +230,9 @@ func (p *program) Stop() error {
 	defer unlock()
 	p.stopped = true
 	p.stopRuntime()
+	// Services are closed now and have handed their last interval to the
+	// traffic manager; upload it before the process exits.
+	xservice.GetGlobalTrafficManager().Stop()
 	return nil
 }
 

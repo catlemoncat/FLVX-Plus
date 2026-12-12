@@ -1,5 +1,4 @@
-import test from "node:test";
-import assert from "node:assert/strict";
+import { assert, test } from "vitest";
 
 import {
   convertNyItemToForwardInput,
@@ -12,12 +11,12 @@ test("parseNyFormatData parses concatenated ny JSON objects", () => {
 
   const result = parseNyFormatData(input);
 
-  assert.equal(result.length, 2);
-  assert.equal(result[0].error, undefined);
-  assert.equal(result[1].error, undefined);
-  assert.deepEqual(result[0].parsed?.dest, ["151.241.129.52:23609"]);
-  assert.equal(result[0].parsed?.listen_port, 20224);
-  assert.equal(result[1].parsed?.name, "Yolo-US-Lpt【三网通用】");
+  assert.strictEqual(result.length, 2);
+  assert.strictEqual(result[0].error, undefined);
+  assert.strictEqual(result[1].error, undefined);
+  assert.deepStrictEqual(result[0].parsed?.dest, ["151.241.129.52:23609"]);
+  assert.strictEqual(result[0].parsed?.listen_port, 20224);
+  assert.strictEqual(result[1].parsed?.name, "Yolo-US-Lpt【三网通用】");
 });
 
 test("parseNyFormatData parses newline-separated ny JSON objects", () => {
@@ -28,11 +27,14 @@ test("parseNyFormatData parses newline-separated ny JSON objects", () => {
 
   const result = parseNyFormatData(input);
 
-  assert.equal(result.length, 2);
-  assert.equal(result[0].error, undefined);
-  assert.equal(result[1].error, undefined);
-  assert.deepEqual(result[0].parsed?.dest, ["1.1.1.1:1000", "2.2.2.2:2000"]);
-  assert.equal(result[0].parsed?.listen_port, 3000);
+  assert.strictEqual(result.length, 2);
+  assert.strictEqual(result[0].error, undefined);
+  assert.strictEqual(result[1].error, undefined);
+  assert.deepStrictEqual(result[0].parsed?.dest, [
+    "1.1.1.1:1000",
+    "2.2.2.2:2000",
+  ]);
+  assert.strictEqual(result[0].parsed?.listen_port, 3000);
 });
 
 test("parseNyFormatData returns validation errors for invalid fields", () => {
@@ -41,7 +43,7 @@ test("parseNyFormatData returns validation errors for invalid fields", () => {
 
   const result = parseNyFormatData(input);
 
-  assert.equal(result.length, 2);
+  assert.strictEqual(result.length, 2);
   assert.match(result[0].error || "", /dest数组为空|listen_port|name/);
   assert.match(result[1].error || "", /目标地址格式错误/);
 });
@@ -51,9 +53,9 @@ test("parseNyFormatData allows missing listen_port for auto assignment", () => {
 
   const result = parseNyFormatData(input);
 
-  assert.equal(result.length, 1);
-  assert.equal(result[0].error, undefined);
-  assert.equal(result[0].parsed?.listen_port, null);
+  assert.strictEqual(result.length, 1);
+  assert.strictEqual(result[0].error, undefined);
+  assert.strictEqual(result[0].parsed?.listen_port, null);
 });
 
 test("parseNyFormatData supports ny alias fields", () => {
@@ -62,15 +64,18 @@ test("parseNyFormatData supports ny alias fields", () => {
 
   const result = parseNyFormatData(input);
 
-  assert.equal(result.length, 2);
-  assert.equal(result[0].error, undefined);
-  assert.equal(result[1].error, undefined);
-  assert.deepEqual(result[0].parsed?.dest, ["2.2.2.2:2000"]);
-  assert.equal(result[0].parsed?.listen_port, 3000);
-  assert.equal(result[0].parsed?.name, "Alias A");
-  assert.deepEqual(result[1].parsed?.dest, ["3.3.3.3:4000", "4.4.4.4:5000"]);
-  assert.equal(result[1].parsed?.listen_port, 6000);
-  assert.equal(result[1].parsed?.name, "Alias B");
+  assert.strictEqual(result.length, 2);
+  assert.strictEqual(result[0].error, undefined);
+  assert.strictEqual(result[1].error, undefined);
+  assert.deepStrictEqual(result[0].parsed?.dest, ["2.2.2.2:2000"]);
+  assert.strictEqual(result[0].parsed?.listen_port, 3000);
+  assert.strictEqual(result[0].parsed?.name, "Alias A");
+  assert.deepStrictEqual(result[1].parsed?.dest, [
+    "3.3.3.3:4000",
+    "4.4.4.4:5000",
+  ]);
+  assert.strictEqual(result[1].parsed?.listen_port, 6000);
+  assert.strictEqual(result[1].parsed?.name, "Alias B");
 });
 
 test("convertNyItemToForwardInput maps ny fields correctly", () => {
@@ -80,7 +85,7 @@ test("convertNyItemToForwardInput maps ny fields correctly", () => {
     name: "  Forward Name  ",
   });
 
-  assert.deepEqual(mapped, {
+  assert.deepStrictEqual(mapped, {
     name: "Forward Name",
     inPort: 3333,
     remoteAddr: "1.1.1.1:1111,2.2.2.2:2222",
@@ -95,7 +100,7 @@ test("convertNyItemToForwardInput keeps null inPort for auto assignment", () => 
     name: "No Port",
   });
 
-  assert.deepEqual(mapped, {
+  assert.deepStrictEqual(mapped, {
     name: "No Port",
     inPort: null,
     remoteAddr: "1.1.1.1:1111",

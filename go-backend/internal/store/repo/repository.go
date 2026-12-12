@@ -770,6 +770,11 @@ func (r *Repository) GetNodeBySecret(secret string) (*model.Node, error) {
 	if r == nil || r.db == nil {
 		return nil, errors.New("repository not initialized")
 	}
+	// An empty secret must never match: a node row imported or migrated without
+	// one would otherwise authenticate every anonymous caller as that node.
+	if strings.TrimSpace(secret) == "" {
+		return nil, nil
+	}
 	var n model.Node
 	err := r.db.Where("secret = ?", secret).First(&n).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {

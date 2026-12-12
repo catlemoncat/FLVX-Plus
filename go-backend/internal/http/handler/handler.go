@@ -232,7 +232,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/api/v1/backup/import", h.backupImport)
 	mux.HandleFunc("/api/v1/api/v1/backup/restore", h.backupImport)
 	mux.HandleFunc("/api/v1/captcha/check", h.checkCaptcha)
-	mux.HandleFunc("/api/v1/captcha/verify", h.captchaVerify)
+	mux.HandleFunc("/api/v1/captcha/verify", h.protectLogin(h.captchaVerify, 8192))
 	mux.HandleFunc("/api/v1/user/package", h.userPackage)
 	mux.HandleFunc("/api/v1/user/updatePassword", h.updatePassword)
 	mux.HandleFunc("/api/v1/node/list", h.nodeList)
@@ -389,7 +389,7 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if ok, wait := h.loginGuard.AllowAccount(r.RemoteAddr, req.Username, time.Now()); !ok {
+	if ok, wait := h.loginGuard.AllowAccount(loginshield.ClientAddr(r), req.Username, time.Now()); !ok {
 		writeLoginRateLimited(w, wait)
 		return
 	}
@@ -399,7 +399,9 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
-	if captchaEnabled && !h.apiClientCaptchaBypassEnabled(r) {
+	// The captcha applies to every client. An earlier build let any request
+	// skip it by sending "X-FLVX-API-Client: whmcs", a header nobody verified.
+	if captchaEnabled {
 		captchaID := strings.TrimSpace(req.CaptchaID)
 		if captchaID == "" {
 			response.WriteJSON(w, response.ErrDefault("验证码校验失败"))
@@ -460,6 +462,13 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 	if !h.plusTOTPLogin(user, req.TOTPCode) {
 		response.WriteJSON(w, response.ErrDefault("登录验证失败：请检查动态验证码或恢复码后重新尝试"))
 		return
+	}
+	if passwordWasLegacy && user.PlusTOTPSecret != "" {
+		// TOTP accounts cannot go through PlusRehashLogin (it bumps the session
+		// cutoff and races the TOTP step counter), so upgrade the unsalted MD5 hash
+		// in place without touching anything else. Failure is not fatal: the user
+		// keeps logging in with the old hash until the next successful attempt.
+		h.rehashLegacyPasswordInPlace(user, req.Password, "login", false)
 	}
 	if passwordWasLegacy && user.PlusTOTPSecret == "" {
 		updatedAt := time.Now().UnixMilli()
@@ -723,6 +732,18 @@ func (h *Handler) openAPISubStore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The subscription endpoint authenticates with the account password in the
+	// query string and is reachable without a JWT. It therefore gets the same
+	// per-peer and per-account budget as the login form (the route is wrapped in
+	// protectLogin for the peer budget; the account budget is applied here), and
+	// it refuses accounts that have a second factor, which it cannot verify.
+	w.Header().Set("Cache-Control", "no-store")
+	clientAddr := loginshield.ClientAddr(r)
+	if ok, wait := h.loginGuard.AllowPeer(clientAddr, time.Now()); !ok {
+		writeLoginRateLimited(w, wait)
+		return
+	}
+
 	username := strings.TrimSpace(r.URL.Query().Get("user"))
 	password := strings.TrimSpace(r.URL.Query().Get("pwd"))
 	tunnel := strings.TrimSpace(r.URL.Query().Get("tunnel"))
@@ -736,6 +757,10 @@ func (h *Handler) openAPISubStore(w http.ResponseWriter, r *http.Request) {
 	}
 	if password == "" {
 		response.WriteJSON(w, response.ErrDefault("密码不能为空"))
+		return
+	}
+	if ok, wait := h.loginGuard.AllowAccount(clientAddr, username, time.Now()); !ok {
+		writeLoginRateLimited(w, wait)
 		return
 	}
 
@@ -757,14 +782,12 @@ func (h *Handler) openAPISubStore(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("账号被停用"))
 		return
 	}
-	if passwordWasLegacy && user.PlusTOTPSecret == "" {
-		updatedAt := time.Now().UnixMilli()
-		hashedPassword, err := security.HashPassword(password)
-		if err != nil {
-			log.Printf("legacy password rehash skipped user_id=%d path=sub_store err=%v", user.ID, err)
-		} else if changed, err := h.repo.PlusRehashLogin(user, hashedPassword, updatedAt); err != nil || !changed {
-			log.Printf("legacy password rehash update skipped user_id=%d path=sub_store", user.ID)
-		}
+	if user.PlusTOTPSecret != "" {
+		response.WriteJSON(w, response.ErrDefault("该账号已启用两步验证，订阅接口无法校验第二因素；请在面板内查看订阅信息"))
+		return
+	}
+	if passwordWasLegacy {
+		h.rehashLegacyPasswordInPlace(user, password, "sub_store", true)
 	}
 
 	const giga = int64(1024 * 1024 * 1024)
@@ -968,21 +991,44 @@ func (h *Handler) captchaVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	verified := false
-	secretCfg, err := h.repo.GetConfigByName("cloudflare_secret_key")
-	if err == nil && secretCfg != nil && strings.TrimSpace(secretCfg.Value) != "" {
-		verified = h.verifyCloudflareTurnstile(data, strings.TrimSpace(secretCfg.Value))
-	} else {
-		verified = data == "ok"
+	// Only a configured Turnstile can mint a token. When the captcha is off (or
+	// the secret key is missing) the login flow does not ask for one, so there is
+	// nothing to verify and no reason to let unauthenticated callers fill the
+	// token map. The old "ok" literal fallback accepted any client.
+	enabled, err := h.captchaEnabled()
+	if err != nil || !enabled {
+		h.writeCaptchaVerifyResult(w, false, "")
+		return
 	}
-	if !verified {
+	secretCfg, err := h.repo.GetConfigByName("cloudflare_secret_key")
+	if err != nil || secretCfg == nil || strings.TrimSpace(secretCfg.Value) == "" {
+		h.writeCaptchaVerifyResult(w, false, "")
+		return
+	}
+	if !h.verifyCloudflareTurnstile(data, strings.TrimSpace(secretCfg.Value)) {
 		h.writeCaptchaVerifyResult(w, false, "")
 		return
 	}
 
-	h.markCaptchaToken(id)
+	if !h.markCaptchaToken(id) {
+		h.writeCaptchaVerifyResult(w, false, "")
+		return
+	}
 	h.writeCaptchaVerifyResult(w, true, id)
 }
+
+// nodeSecretFromRequest returns the node secret an agent sent with a /flow/*
+// request. The header is the supported transport; the query parameter is kept
+// for agents built before the header existed, but it ends up in proxy access
+// logs, so new agents never use it.
+func nodeSecretFromRequest(r *http.Request) string {
+	if v := strings.TrimSpace(r.Header.Get(nodeSecretHeader)); v != "" {
+		return v
+	}
+	return strings.TrimSpace(r.URL.Query().Get("secret"))
+}
+
+const nodeSecretHeader = "X-Node-Secret"
 
 func (h *Handler) flowTest(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -990,7 +1036,7 @@ func (h *Handler) flowTest(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (h *Handler) flowConfig(w http.ResponseWriter, r *http.Request) {
-	secret := r.URL.Query().Get("secret")
+	secret := nodeSecretFromRequest(r)
 	node, err := h.repo.GetNodeBySecret(secret)
 	if err != nil || node == nil {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -999,7 +1045,9 @@ func (h *Handler) flowConfig(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rawData, err := readAndDecryptFlowBody(r.Body, secret)
-	if err == nil && strings.TrimSpace(rawData) != "" {
+	if err != nil {
+		log.Printf("flow config rejected node_id=%d err=%v", node.ID, err)
+	} else if strings.TrimSpace(rawData) != "" {
 		h.cleanNodeConfigs(node.ID, rawData)
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -1007,7 +1055,7 @@ func (h *Handler) flowConfig(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) flowUpload(w http.ResponseWriter, r *http.Request) {
-	secret := r.URL.Query().Get("secret")
+	secret := nodeSecretFromRequest(r)
 	node, _ := h.repo.GetNodeBySecret(secret)
 	if node == nil {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -1016,6 +1064,9 @@ func (h *Handler) flowUpload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	raw, err := readAndDecryptFlowBody(r.Body, secret)
+	if err != nil {
+		log.Printf("flow upload rejected node_id=%d err=%v", node.ID, err)
+	}
 	if err == nil && strings.TrimSpace(raw) != "" && h.acceptFlowUploadBatch(node.ID, r.Header.Get(flowBatchIDHeader), time.Now()) {
 		var items []flowItem
 		if json.Unmarshal([]byte(raw), &items) == nil {
@@ -1637,27 +1688,40 @@ func (h *Handler) captchaEnabled() (bool, error) {
 	return true, nil
 }
 
-func (h *Handler) apiClientCaptchaBypassEnabled(r *http.Request) bool {
-	if r == nil {
-		return false
-	}
+// maxCaptchaTokens bounds the in-memory set of verified-but-unused captcha
+// tokens. Each entry is a real Turnstile verification, so the cap is only hit
+// under abuse; refusing new tokens then is preferable to unbounded growth.
+const maxCaptchaTokens = 10000
 
-	client := strings.ToLower(strings.TrimSpace(r.Header.Get("X-FLVX-API-Client")))
-	switch client {
-	case "whmcs", "whmcs-module":
-		return true
-	default:
-		return false
+// rehashLegacyPasswordInPlace upgrades an unsalted MD5 password to bcrypt. With
+// bumpCutoff the session cutoff moves too (subscription endpoint: existing
+// tokens are revoked); without it nothing else on the account changes (TOTP
+// login, which must not race the TOTP step counter).
+func (h *Handler) rehashLegacyPasswordInPlace(user *repo.User, plain, path string, bumpCutoff bool) {
+	var changedAt int64
+	if bumpCutoff {
+		changedAt = time.Now().UnixMilli()
+	}
+	if h == nil || h.repo == nil || user == nil {
+		return
+	}
+	hashedPassword, err := security.HashPassword(plain)
+	if err != nil {
+		log.Printf("legacy password rehash skipped user_id=%d path=%s err=%v", user.ID, path, err)
+		return
+	}
+	if changed, err := h.repo.ReplaceLegacyPasswordHash(user, hashedPassword, changedAt); err != nil || !changed {
+		log.Printf("legacy password rehash update skipped user_id=%d path=%s err=%v", user.ID, path, err)
 	}
 }
 
-func (h *Handler) markCaptchaToken(token string) {
+func (h *Handler) markCaptchaToken(token string) bool {
 	if h == nil {
-		return
+		return false
 	}
 	token = strings.TrimSpace(token)
 	if token == "" {
-		return
+		return false
 	}
 	now := time.Now().UnixMilli()
 	exp := now + int64(5*time.Minute/time.Millisecond)
@@ -1672,7 +1736,11 @@ func (h *Handler) markCaptchaToken(token string) {
 			delete(h.captchaTokens, k)
 		}
 	}
+	if len(h.captchaTokens) >= maxCaptchaTokens {
+		return false
+	}
 	h.captchaTokens[token] = exp
+	return true
 }
 
 func (h *Handler) consumeCaptchaToken(token string) bool {
@@ -1784,11 +1852,31 @@ func getOrCreateFlowCrypto(secret string) *security.AESCrypto {
 	return c
 }
 
+const (
+	// maxFlowBodyBytes bounds a single traffic or config report from a node.
+	maxFlowBodyBytes = 8 << 20
+	// flowReportMaxSkew is how far a report's timestamp may differ from the
+	// panel clock. Reports are encrypted with the node secret, so a timestamp
+	// outside the window can only be a replayed capture or a clock problem.
+	flowReportMaxSkew = 10 * time.Minute
+)
+
+// flowReportNow is overridable in tests.
+var flowReportNow = time.Now
+
+// readAndDecryptFlowBody returns the plaintext of an encrypted node report.
+// Reports must be encrypted with the node secret: a plaintext body or a body
+// that fails to decrypt is rejected, since otherwise anyone who learns a node's
+// ID could inflate or wipe its users' traffic. The embedded timestamp (seconds)
+// must be within flowReportMaxSkew of the panel clock when present.
 func readAndDecryptFlowBody(body io.ReadCloser, secret string) (string, error) {
 	defer body.Close()
-	raw, err := io.ReadAll(body)
+	raw, err := io.ReadAll(io.LimitReader(body, maxFlowBodyBytes+1))
 	if err != nil {
 		return "", err
+	}
+	if len(raw) > maxFlowBodyBytes {
+		return "", errors.New("report body too large")
 	}
 	text := strings.TrimSpace(string(raw))
 	if text == "" {
@@ -1801,25 +1889,38 @@ func readAndDecryptFlowBody(body io.ReadCloser, secret string) (string, error) {
 		Timestamp int64  `json:"timestamp"`
 	}
 	if err := json.Unmarshal(raw, &wrap); err != nil || !wrap.Encrypted || strings.TrimSpace(wrap.Data) == "" {
-		return text, nil
+		return "", errors.New("plaintext report rejected: reports must be encrypted with the node secret")
+	}
+	if wrap.Timestamp != 0 {
+		ts := time.Unix(wrap.Timestamp, 0)
+		if wrap.Timestamp > 1e12 { // milliseconds
+			ts = time.UnixMilli(wrap.Timestamp)
+		}
+		if drift := flowReportNow().Sub(ts); drift > flowReportMaxSkew || drift < -flowReportMaxSkew {
+			return "", fmt.Errorf("report timestamp off by %s (max %s)", drift.Round(time.Second), flowReportMaxSkew)
+		}
 	}
 
 	crypto := getOrCreateFlowCrypto(secret)
 	if crypto == nil {
-		return text, nil
+		return "", errors.New("node secret cannot derive a cipher")
 	}
 	plain, err := crypto.Decrypt(wrap.Data)
 	if err != nil {
-		return text, nil
+		return "", fmt.Errorf("report decryption failed: %w", err)
 	}
 	return string(plain), nil
 }
+
+// turnstileHTTPClient bounds the Cloudflare verification call; the default
+// client has no timeout and would pin a login handler goroutine indefinitely.
+var turnstileHTTPClient = &http.Client{Timeout: 10 * time.Second}
 
 func (h *Handler) verifyCloudflareTurnstile(token, secretKey string) bool {
 	if token == "" || secretKey == "" {
 		return false
 	}
-	resp, err := http.PostForm("https://challenges.cloudflare.com/turnstile/v0/siteverify", url.Values{
+	resp, err := turnstileHTTPClient.PostForm("https://challenges.cloudflare.com/turnstile/v0/siteverify", url.Values{
 		"secret":   {secretKey},
 		"response": {token},
 	})

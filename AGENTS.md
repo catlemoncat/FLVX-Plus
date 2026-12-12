@@ -26,6 +26,7 @@ FLVX — traffic forwarding panel: Go admin API + Vite/React UI + Go agent.
 (cd vite-frontend && pnpm run dev)             # host 0.0.0.0:3000
 (cd vite-frontend && pnpm run build)           # tsc && vite build
 (cd vite-frontend && pnpm run lint)            # eslint --fix (no typecheck command)
+(cd vite-frontend && pnpm test)                # vitest
 
 # Agent
 (cd go-gost && go run .)
@@ -45,19 +46,25 @@ FLVX — traffic forwarding panel: Go admin API + Vite/React UI + Go agent.
 
 ## Anti-patterns
 
-- `panel_install.sh` is upstream's and unused by Plus; `install.sh` is served to nodes by the Plus panel (`release/manage.sh agent` copies it), so edits to it are real changes. The upstream release workflow that used to overwrite both lives in `docs/upstream-publication-workflows/` and is not active.
+- `panel_install.sh` is the primary one-click panel installer (clones this repo and runs `deploy.sh`); `install.sh` is the node installer served to nodes by the panel (`deploy.sh agent` / `release/manage.sh agent` copy it) and published to GitHub Releases by `.github/workflows/release.yml`. Edits to either are real changes; `test-install-scripts-proxy.sh` must keep passing.
 - Don't edit `go-gost/x/internal/util/grpc/proto/*.pb.go` (generated).
-- Don't add frontend tests (no Vitest/Jest configured).
 - Don't reintroduce `@heroui/*` or `@nextui-org/*` packages.
+- Don't add third-party GitHub mirror defaults anywhere (install scripts, backend, compose); the proxy is opt-in and user-supplied.
 
 ## Testing
 
 - Backend: `(cd go-backend && go test ./...)` — includes contract tests in `tests/contract/`.
-- Frontend: no test infrastructure.
+- Frontend: `(cd vite-frontend && pnpm run lint && pnpm test)` — Vitest.
+- Install scripts: `bash test-install-scripts-proxy.sh` (pure bash) and `test-install-scripts-alpine.sh` (needs a disposable Alpine container; CI runs it).
 - CI runs one PostgreSQL contract test: env var `FLVX_POSTGRES_TEST_DSN`.
 
 ## Build quirks
 
 - `vite-frontend` uses `rolldown-vite` (Rust bundler), not standard Vite.
 - `vite.config.ts`: production builds minify + tree-shake; set `FLVX_DEBUG_BUILD=1` for an unminified build with sourcemaps.
-- CI builds `go-gost` with `CGO_ENABLED=0` then compresses with UPX `--best --lzma`.
+- Release builds `go-gost` with `CGO_ENABLED=0 -trimpath -ldflags="-s -w"` for linux/amd64 and linux/arm64 and publishes `gost-<arch>.sha256` next to each binary (no UPX).
+- `go-gost/` is a fork of go-gost/gost and go-gost/x (MIT, see `go-gost/LICENSE`); fork modifications are GPL-3.0 like the rest of the repo.
+
+## Docs layout
+
+- `doc/` is the MkDocs site (`mkdocs.yml`, `docs_dir: doc`); `docs/` holds design specs/plans (`superpowers/`), security notes and `docs/archive/` (historical work logs and numbered plans, not maintained).

@@ -20,53 +20,65 @@ type serviceReplacement struct {
 	oldConfig *config.ServiceConfig
 }
 
+type parsedService struct {
+	config  config.ServiceConfig
+	service service.Service
+}
+
+// closeParsedServices releases listeners of services that were parsed (and
+// therefore already bound their ports) but never registered.
+func closeParsedServices(parsed []parsedService) {
+	for _, ps := range parsed {
+		if ps.service != nil {
+			_ = ps.service.Close()
+		}
+	}
+}
+
 func createServices(req createServicesRequest) error {
 
 	if len(req.Data) == 0 {
 		return errors.New("services list cannot be empty")
 	}
 
-	// 第一阶段：验证所有服务配置
-	var parsedServices []struct {
-		config  config.ServiceConfig
-		service service.Service
-	}
+	// 第一阶段：验证所有服务配置。解析即监听端口，因此任何一步失败都要
+	// 关闭本批次中已经解析成功的服务，释放其端口。
+	var parsedServices []parsedService
 
 	for _, serviceConfig := range req.Data {
 		name := strings.TrimSpace(serviceConfig.Name)
 		if name == "" {
+			closeParsedServices(parsedServices)
 			return errors.New("service name is required")
 		}
 		serviceConfig.Name = name
 
 		if registry.ServiceRegistry().IsRegistered(name) {
+			closeParsedServices(parsedServices)
 			return errors.New("service " + name + " already exists")
 		}
 
 		svc, err := parser.ParseService(&serviceConfig)
 		if err != nil {
+			closeParsedServices(parsedServices)
 			return errors.New("create service " + name + " failed: " + err.Error())
 		}
 
-		parsedServices = append(parsedServices, struct {
-			config  config.ServiceConfig
-			service service.Service
-		}{serviceConfig, svc})
+		parsedServices = append(parsedServices, parsedService{serviceConfig, svc})
 	}
 
 	// 第二阶段：注册所有服务
-	var registeredServices []string
-	for _, ps := range parsedServices {
+	for i, ps := range parsedServices {
 		if err := registry.ServiceRegistry().Register(ps.config.Name, ps.service); err != nil {
-			// 如果注册失败，回滚已注册的服务
-			for _, regName := range registeredServices {
-				if registry.ServiceRegistry().Get(regName) != nil {
-					registry.ServiceRegistry().Unregister(regName)
+			// 回滚：注销（并关闭）已注册的服务，关闭尚未注册的服务
+			for _, registered := range parsedServices[:i] {
+				if registry.ServiceRegistry().Get(registered.config.Name) != nil {
+					registry.ServiceRegistry().Unregister(registered.config.Name)
 				}
 			}
+			closeParsedServices(parsedServices[i:])
 			return errors.New("service " + ps.config.Name + " already exists")
 		}
-		registeredServices = append(registeredServices, ps.config.Name)
 	}
 
 	// 第三阶段：启动所有服务
@@ -78,8 +90,9 @@ func createServices(req createServicesRequest) error {
 
 	// 第四阶段：更新配置
 	return config.OnUpdate(func(c *config.Config) error {
-		for _, ps := range parsedServices {
-			c.Services = append(c.Services, &ps.config)
+		for i := range parsedServices {
+			cfgCopy := parsedServices[i].config
+			c.Services = append(c.Services, &cfgCopy)
 		}
 		return nil
 	})
@@ -196,6 +209,11 @@ func restoreServiceRuntime(name string, serviceConfig *config.ServiceConfig) err
 	if registry.ServiceRegistry().Get(name) != nil {
 		registry.ServiceRegistry().Unregister(name)
 	}
+	// A service that was paused before the failed update has no runtime to
+	// restore; the config entry (with its paused flag) is restored by the caller.
+	if isPausedConfig(serviceConfig) {
+		return nil
+	}
 
 	cfgCopy := *serviceConfig
 	cfgCopy.Name = name
@@ -307,90 +325,75 @@ func deleteServices(req deleteServicesRequest) error {
 	return err
 }
 
+// isPausedConfig reports whether the config entry carries the paused marker.
+func isPausedConfig(serviceConfig *config.ServiceConfig) bool {
+	if serviceConfig == nil || serviceConfig.Metadata == nil {
+		return false
+	}
+	paused, _ := serviceConfig.Metadata["paused"].(bool)
+	return paused
+}
+
+type pausedServiceState struct {
+	name          string
+	serviceConfig *config.ServiceConfig
+}
+
+// pauseServices stops the named services and marks them paused. A paused
+// service has no runtime at all: it is unregistered (which closes its
+// listener) and only its config entry remains, exactly as the loader leaves a
+// paused service after a restart.
 func pauseServices(req pauseServicesRequest) error {
 
 	if len(req.Services) == 0 {
 		return errors.New("services list cannot be empty")
 	}
 
-	// 第一阶段：验证所有服务是否存在，并筛选需要暂停的服务
-	var servicesToPause []struct {
-		name    string
-		service service.Service
-	}
-	//var skippedServices []string
-
 	cfg := config.Global()
+	serviceConfigs := make(map[string]*config.ServiceConfig)
+	if cfg != nil {
+		for _, s := range cfg.Services {
+			if s != nil {
+				serviceConfigs[strings.TrimSpace(s.Name)] = s
+			}
+		}
+	}
+
+	// 第一阶段：验证所有服务是否存在
+	var servicesToPause []pausedServiceState
 	for _, serviceName := range req.Services {
 		name := strings.TrimSpace(serviceName)
 		if name == "" {
 			return errors.New("service name is required")
 		}
-
-		svc := registry.ServiceRegistry().Get(name)
-		if svc == nil {
-			return errors.New(fmt.Sprintf("service %s not found", name))
-		}
-
-		//// 检查服务是否已经暂停
-		//var serviceConfig *config.ServiceConfig
-		//for _, s := range cfg.Services {
-		//	if s.Name == name {
-		//		serviceConfig = s
-		//		break
-		//	}
-		//}
-		//
-		//// 如果服务已经暂停，跳过
-		//if serviceConfig != nil && serviceConfig.Metadata != nil {
-		//	if pausedVal, exists := serviceConfig.Metadata["paused"]; exists && pausedVal == true {
-		//		skippedServices = append(skippedServices, name)
-		//		continue
-		//	}
-		//}
-
-		servicesToPause = append(servicesToPause, struct {
-			name    string
-			service service.Service
-		}{name, svc})
-	}
-
-	// 第二阶段：事务性暂停所有服务
-	var pausedServices []struct {
-		name          string
-		service       service.Service
-		serviceConfig *config.ServiceConfig
-	}
-
-	// 获取服务配置
-	serviceConfigs := make(map[string]*config.ServiceConfig)
-	for _, s := range cfg.Services {
-		serviceConfigs[s.Name] = s
-	}
-
-	// 逐个暂停服务，如果失败则回滚
-	for _, stp := range servicesToPause {
-		serviceConfig := serviceConfigs[stp.name]
+		serviceConfig := serviceConfigs[name]
 		if serviceConfig == nil {
-			// 找不到配置，回滚已暂停的服务
-			rollbackPausedServices(pausedServices)
-			return errors.New(fmt.Sprintf("service %s configuration not found", stp.name))
+			return fmt.Errorf("service %s configuration not found", name)
 		}
+		if isPausedConfig(serviceConfig) {
+			// Already paused: nothing to stop, nothing to roll back.
+			continue
+		}
+		if registry.ServiceRegistry().Get(name) == nil {
+			return fmt.Errorf("service %s not found", name)
+		}
+		servicesToPause = append(servicesToPause, pausedServiceState{name: name, serviceConfig: serviceConfig})
+	}
+	if len(servicesToPause) == 0 {
+		return nil
+	}
 
-		// 暂停服务
-		stp.service.Close()
+	// 第二阶段：事务性暂停所有服务（注销即关闭监听并释放端口）
+	var pausedServices []pausedServiceState
+	for _, stp := range servicesToPause {
+		registry.ServiceRegistry().Unregister(stp.name)
 
 		// 强制断开端口的所有连接
-		if serviceConfig.Addr != "" {
-			_ = kill.ForceClosePortConnections(serviceConfig.Addr)
+		if stp.serviceConfig.Addr != "" {
+			_ = kill.ForceClosePortConnections(stp.serviceConfig.Addr)
 		}
 
-		// 记录已暂停的服务
-		pausedServices = append(pausedServices, struct {
-			name          string
-			service       service.Service
-			serviceConfig *config.ServiceConfig
-		}{stp.name, stp.service, serviceConfig})
+		pausedServices = append(pausedServices, stp)
 	}
 
 	// 第三阶段：更新配置，标记暂停状态
@@ -412,111 +415,92 @@ func pauseServices(req pauseServicesRequest) error {
 	if err != nil {
 		// 配置更新失败，需要回滚所有暂停的服务
 		rollbackPausedServices(pausedServices)
-		return errors.New(fmt.Sprintf("Failed to update config, rolling back paused services: %v", err))
+		return fmt.Errorf("Failed to update config, rolling back paused services: %v", err)
 	}
 
 	return nil
 }
 
+// resumeServices re-creates the runtime of paused services from their config
+// entries and clears the paused marker. A paused service is not registered
+// (neither after pauseServices nor after a restart), so presence in the
+// registry is not required.
 func resumeServices(req resumeServicesRequest) error {
 	if len(req.Services) == 0 {
 		return errors.New("services list cannot be empty")
 	}
 
-	// 第一阶段：验证所有服务是否存在，并筛选需要恢复的服务
-	var servicesToResume []struct {
-		name          string
-		service       service.Service
-		serviceConfig *config.ServiceConfig
-	}
+	cfg := config.Global()
+
+	// 第一阶段：验证所有服务配置是否存在，并筛选需要恢复的服务
+	var servicesToResume []pausedServiceState
 	var skippedServices []string
 
-	cfg := config.Global()
 	for _, serviceName := range req.Services {
 		name := strings.TrimSpace(serviceName)
 		if name == "" {
 			return errors.New("service name is required")
 		}
 
-		// 检查服务是否存在
-		svc := registry.ServiceRegistry().Get(name)
-		if svc == nil {
-			return errors.New(fmt.Sprintf("service %s not found", name))
-		}
-
 		// 查找配置中的服务
 		var serviceConfig *config.ServiceConfig
-		for _, s := range cfg.Services {
-			if s.Name == name {
-				serviceConfig = s
-				break
+		if cfg != nil {
+			for _, s := range cfg.Services {
+				if s != nil && strings.TrimSpace(s.Name) == name {
+					serviceConfig = s
+					break
+				}
 			}
 		}
-
 		if serviceConfig == nil {
-			return errors.New(fmt.Sprintf("service %s configuration not found", name))
-		}
-
-		// 检查是否处于暂停状态
-		paused := false
-		if serviceConfig.Metadata != nil {
-			if pausedVal, exists := serviceConfig.Metadata["paused"]; exists && pausedVal == true {
-				paused = true
-			}
+			return fmt.Errorf("service %s configuration not found", name)
 		}
 
 		// 如果服务没有暂停(即正在运行)，跳过
-		if !paused {
+		if !isPausedConfig(serviceConfig) {
 			skippedServices = append(skippedServices, name)
 			continue
 		}
 
-		servicesToResume = append(servicesToResume, struct {
-			name          string
-			service       service.Service
-			serviceConfig *config.ServiceConfig
-		}{name, svc, serviceConfig})
+		servicesToResume = append(servicesToResume, pausedServiceState{name: name, serviceConfig: serviceConfig})
+	}
+	if len(skippedServices) > 0 {
+		fmt.Printf("ℹ️ 以下服务未处于暂停状态，跳过恢复: %s\n", strings.Join(skippedServices, ", "))
+	}
+	if len(servicesToResume) == 0 {
+		return nil
 	}
 
 	// 第二阶段：事务性恢复所有服务
-	var resumedServices []struct {
-		name          string
-		service       service.Service
-		serviceConfig *config.ServiceConfig
-	}
+	var resumedServices []pausedServiceState
 
-	// 逐个恢复服务，如果失败则回滚
 	for _, str := range servicesToResume {
-		// 先关闭现有服务
-		str.service.Close()
-		registry.ServiceRegistry().Unregister(str.name)
-
-		// 强制断开端口的所有连接
-		if str.serviceConfig.Addr != "" {
-			_ = kill.ForceClosePortConnections(str.serviceConfig.Addr)
+		// 清理可能残留的运行时（旧版本 Agent 暂停时未注销）
+		if registry.ServiceRegistry().Get(str.name) != nil {
+			registry.ServiceRegistry().Unregister(str.name)
+			if str.serviceConfig.Addr != "" {
+				_ = kill.ForceClosePortConnections(str.serviceConfig.Addr)
+			}
+			// 等待端口释放
+			time.Sleep(500 * time.Millisecond)
 		}
 
-		// 等待端口释放
-		time.Sleep(500 * time.Millisecond)
-
-		// 重新解析并启动服务
-		svc, err := parser.ParseService(str.serviceConfig)
+		// 重新解析并启动服务（解析时不携带 paused 标记）
+		cfgCopy := *str.serviceConfig
+		svc, err := parser.ParseService(&cfgCopy)
 		if err != nil {
-			// 恢复失败，回滚已恢复的服务
 			rollbackResumedServices(resumedServices)
-			return errors.New(fmt.Sprintf("resume service %s failed: %s", str.name, err.Error()))
+			return fmt.Errorf("resume service %s failed: %s", str.name, err.Error())
 		}
 
 		if err := registry.ServiceRegistry().Register(str.name, svc); err != nil {
 			svc.Close()
-			// 恢复失败，回滚已恢复的服务
 			rollbackResumedServices(resumedServices)
-			return errors.New(fmt.Sprintf("service %s already exists", str.name))
+			return fmt.Errorf("service %s already exists", str.name)
 		}
 
 		go svc.Serve()
 
-		// 记录已成功恢复的服务
 		resumedServices = append(resumedServices, str)
 	}
 
@@ -542,27 +526,30 @@ func resumeServices(req resumeServicesRequest) error {
 	if err != nil {
 		// 配置更新失败，回滚所有已恢复的服务
 		rollbackResumedServices(resumedServices)
-		return errors.New(fmt.Sprintf("Failed to update config, rolling back resumed services: %v", err))
+		return fmt.Errorf("Failed to update config, rolling back resumed services: %v", err)
 	}
 
 	return nil
 }
 
-func rollbackPausedServices(pausedServices []struct {
-	name          string
-	service       service.Service
-	serviceConfig *config.ServiceConfig
-}) {
+// rollbackPausedServices re-creates the runtime of services that were just
+// unregistered by a pause that could not be completed.
+func rollbackPausedServices(pausedServices []pausedServiceState) {
 	for _, pss := range pausedServices {
-		// 重新解析并启动服务
-		svc, err := parser.ParseService(pss.serviceConfig)
+		if registry.ServiceRegistry().Get(pss.name) != nil {
+			continue
+		}
+		cfgCopy := *pss.serviceConfig
+		svc, err := parser.ParseService(&cfgCopy)
 		if err != nil {
-			continue // 回滚失败，记录日志但继续处理其他服务
+			fmt.Printf("⚠️ 回滚暂停失败，无法重建服务 %s: %v\n", pss.name, err)
+			continue
 		}
 
 		if err := registry.ServiceRegistry().Register(pss.name, svc); err != nil {
 			svc.Close()
-			continue // 回滚失败，记录日志但继续处理其他服务
+			fmt.Printf("⚠️ 回滚暂停失败，无法注册服务 %s: %v\n", pss.name, err)
+			continue
 		}
 
 		go svc.Serve()
@@ -585,15 +572,13 @@ func rollbackPausedServices(pausedServices []struct {
 	}
 }
 
-func rollbackResumedServices(resumedServices []struct {
-	name          string
-	service       service.Service
-	serviceConfig *config.ServiceConfig
-}) {
+// rollbackResumedServices returns services that were just resumed to the
+// paused state: their runtime is unregistered (closing the listener) and the
+// paused marker is restored.
+func rollbackResumedServices(resumedServices []pausedServiceState) {
 	for _, rss := range resumedServices {
-		// 关闭已恢复的服务
-		if svc := registry.ServiceRegistry().Get(rss.name); svc != nil {
-			svc.Close()
+		if registry.ServiceRegistry().Get(rss.name) != nil {
+			registry.ServiceRegistry().Unregister(rss.name)
 		}
 
 		// 重新标记为暂停状态

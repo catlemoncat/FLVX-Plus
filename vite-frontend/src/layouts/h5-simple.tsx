@@ -31,9 +31,7 @@ export default function H5SimpleLayout({
             <BackIcon className="w-5 h-5" />
           </Button>
           <BrandLogo size={20} />
-          <h1 className="text-sm font-bold text-foreground">
-            {siteName}
-          </h1>
+          <h1 className="text-sm font-bold text-foreground">{siteName}</h1>
           <SharedWorkspaceBadge />
         </div>
 

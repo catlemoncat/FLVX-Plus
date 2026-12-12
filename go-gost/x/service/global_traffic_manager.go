@@ -12,6 +12,11 @@ import (
 	"github.com/go-gost/x/registry"
 )
 
+// maxRejectedBatchAttempts bounds how often a batch the panel explicitly
+// rejected (HTTP 2xx, body other than "ok") is re-sent before it is dropped.
+// Transport failures are not counted: those batches are retried indefinitely.
+const maxRejectedBatchAttempts = 5
+
 // GlobalTrafficManager 全局流量管理器（所有服务共享）
 type GlobalTrafficManager struct {
 	mu             sync.RWMutex
@@ -23,12 +28,14 @@ type GlobalTrafficManager struct {
 	ctx          context.Context
 	cancel       context.CancelFunc
 	reportTicker *time.Ticker
+	stopOnce     sync.Once
 }
 
 type pendingTrafficBatch struct {
-	id       string
-	items    []TrafficReportItem
-	attempts int
+	id         string
+	items      []TrafficReportItem
+	attempts   int
+	rejections int
 }
 
 // ServiceTraffic 单个服务的流量累积
@@ -61,11 +68,12 @@ func GetGlobalTrafficManager() *GlobalTrafficManager {
 }
 
 // AddTraffic 添加流量到指定服务（由各服务调用）
+//
+// Bytes are kept keyed by service name even when the service is no longer
+// registered: the last interval of a deleted or replaced service must still be
+// uploaded once. The entry is dropped after it has been drained.
 func (m *GlobalTrafficManager) AddTraffic(serviceName string, upBytes, downBytes int64) {
 	if upBytes == 0 && downBytes == 0 {
-		return
-	}
-	if !registry.ServiceRegistry().IsRegistered(serviceName) {
 		return
 	}
 
@@ -151,12 +159,20 @@ func (m *GlobalTrafficManager) startReporting() {
 // collectAndReport 收集所有服务流量并合并上报
 //
 // Delivery is at-least-once with a stable batch ID: a batch that the panel did
-// not acknowledge (network error, non-"ok" answer, lost response) is retried
-// unchanged on the next tick, while new traffic keeps accumulating in the
-// per-service counters and goes out in the following batch. The panel
-// de-duplicates on (node, batch ID), so a batch whose "ok" was lost on the way
-// back is not counted twice.
+// not acknowledge (network error, lost response) is retried unchanged on the
+// next tick, while new traffic keeps accumulating in the per-service counters
+// and goes out in the following batch. The panel de-duplicates on (node,
+// batch ID), so a batch whose "ok" was lost on the way back is not counted
+// twice. A batch the panel explicitly rejects is retried a bounded number of
+// times and then dropped, so one poisoned batch cannot block uploads forever.
 func (m *GlobalTrafficManager) collectAndReport() {
+	m.collectAndReportContext(m.ctx)
+}
+
+func (m *GlobalTrafficManager) collectAndReportContext(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	m.mu.Lock()
 	if m.pending == nil {
 		if items := m.collectLocked(); len(items) > 0 {
@@ -176,7 +192,7 @@ func (m *GlobalTrafficManager) collectAndReport() {
 		totalDown += item.D
 	}
 
-	success, err := sendBatchTrafficReportFn(m.ctx, batch.id, batch.items)
+	success, err := sendBatchTrafficReportFn(ctx, batch.id, batch.items)
 	if err == nil && success {
 		m.mu.Lock()
 		if m.pending == batch {
@@ -186,13 +202,26 @@ func (m *GlobalTrafficManager) collectAndReport() {
 		return
 	}
 
+	rejected := err == nil || IsPanelRejection(err)
+
 	m.mu.Lock()
 	batch.attempts++
 	attempts := batch.attempts
+	if rejected {
+		batch.rejections++
+	}
+	dropped := rejected && batch.rejections >= maxRejectedBatchAttempts
+	if dropped && m.pending == batch {
+		m.pending = nil
+	}
 	m.mu.Unlock()
-	if err != nil {
+
+	switch {
+	case dropped:
+		fmt.Printf("🗑️ 全局流量上报被面板连续拒绝 %d 次，已丢弃该批次: %v (批次 %s, 总流量: ↑%d ↓%d, %d个服务)\n", batch.rejections, err, batch.id, totalUp, totalDown, len(batch.items))
+	case err != nil:
 		fmt.Printf("❌ 全局流量上报失败，已保留待下次重试: %v (批次 %s 第 %d 次, 总流量: ↑%d ↓%d, %d个服务)\n", err, batch.id, attempts, totalUp, totalDown, len(batch.items))
-	} else {
+	default:
 		fmt.Printf("⚠️ 全局流量上报未成功，已保留待下次重试 (批次 %s 第 %d 次, 总流量: ↑%d ↓%d, %d个服务)\n", batch.id, attempts, totalUp, totalDown, len(batch.items))
 	}
 }
@@ -241,15 +270,36 @@ func newTrafficBatchID() string {
 // sendBatchTrafficReportFn is indirected so tests can simulate upload failures.
 var sendBatchTrafficReportFn = sendBatchTrafficReport
 
-// Stop 停止全局流量管理器
+// Flush uploads whatever has accumulated (and any pending batch) once,
+// synchronously, with its own deadline. It is used at shutdown after the
+// services have been closed so the last interval is not lost.
+func (m *GlobalTrafficManager) Flush(timeout time.Duration) {
+	if m == nil {
+		return
+	}
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	m.collectAndReportContext(ctx)
+}
+
+// Stop 停止全局流量管理器并上报剩余流量
 func (m *GlobalTrafficManager) Stop() {
-	if m.reportTicker != nil {
-		m.reportTicker.Stop()
+	if m == nil {
+		return
 	}
-	if m.cancel != nil {
-		m.cancel()
-	}
-	fmt.Printf("🛑 全局流量管理器已停止\n")
+	m.stopOnce.Do(func() {
+		if m.reportTicker != nil {
+			m.reportTicker.Stop()
+		}
+		if m.cancel != nil {
+			m.cancel()
+		}
+		m.Flush(5 * time.Second)
+		fmt.Printf("🛑 全局流量管理器已停止\n")
+	})
 }
 
 // GetServiceTraffic 获取指定服务的当前流量（用于调试）

@@ -90,7 +90,11 @@ export const getPasskeyStatus = () =>
   Network.post<{ enabled: boolean }>("/user/passkey/status");
 export const beginPasskeyLogin = () =>
   Network.post<PasskeyOptions>("/user/passkey/login/begin", {});
-export const finishPasskeyLogin = (sessionId: string, credential: unknown, totpCode = "") =>
+export const finishPasskeyLogin = (
+  sessionId: string,
+  credential: unknown,
+  totpCode = "",
+) =>
   Network.post<LoginResponse>("/user/passkey/login/finish", {
     sessionId,
     credential,
@@ -342,7 +346,6 @@ export const runSystemUpgrade = (
 export const activateLicense = (licenseKey: string) =>
   Network.post("/license/activate", { license_key: licenseKey });
 
-export const exportBackupData = () => Network.post("/backup/export");
 export const importBackupData = (data: BackupImportPayload) =>
   Network.post("/backup/import", data);
 export const restoreBackupData = (data: BackupImportPayload) =>
@@ -350,7 +353,6 @@ export const restoreBackupData = (data: BackupImportPayload) =>
 
 // 验证码相关接口
 export const checkCaptcha = () => Network.post("/captcha/check");
-export const generateCaptcha = () => Network.post(`/captcha/generate`);
 export const verifyCaptcha = (data: { captchaId: string; trackData: string }) =>
   Network.post("/captcha/verify", data);
 
@@ -463,9 +465,53 @@ export interface BackupTypes {
   configs?: boolean;
 }
 
+// The backend answers errors (including an expired token) with HTTP 200 and the
+// usual {code, msg} envelope. A real backup is also JSON, so a blob download
+// cannot tell the two apart by status or content type. Inspect small payloads:
+// an object with a non-zero numeric `code` and none of the backup fields
+// (`version` / `exportedAt`) is an error envelope, not a backup.
+const MAX_ERROR_ENVELOPE_BYTES = 256 * 1024;
+
+const readBackupErrorMessage = async (blob: Blob): Promise<string | null> => {
+  if (blob.size > MAX_ERROR_ENVELOPE_BYTES) {
+    return null;
+  }
+
+  let parsed: unknown;
+
+  try {
+    parsed = JSON.parse(await blob.text());
+  } catch {
+    return null;
+  }
+
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return null;
+  }
+
+  const envelope = parsed as {
+    code?: unknown;
+    msg?: unknown;
+    version?: unknown;
+    exportedAt?: unknown;
+  };
+
+  if (typeof envelope.code !== "number" || envelope.code === 0) {
+    return null;
+  }
+
+  if (envelope.version !== undefined || envelope.exportedAt !== undefined) {
+    return null;
+  }
+
+  return typeof envelope.msg === "string" && envelope.msg
+    ? envelope.msg
+    : `导出失败 (code ${envelope.code})`;
+};
+
 export const exportBackup = async (types: string[] = []) => {
   const token = window.localStorage.getItem("token");
-  const baseURL = axios.defaults.baseURL || "/api/v1/";
+  const baseURL = (axios.defaults.baseURL || "/api/v1/").replace(/\/+$/, "");
 
   const response = await axios.post(
     `${baseURL}/backup/export`,
@@ -479,7 +525,15 @@ export const exportBackup = async (types: string[] = []) => {
     },
   );
 
-  const url = window.URL.createObjectURL(new Blob([response.data]));
+  const blob: Blob =
+    response.data instanceof Blob ? response.data : new Blob([response.data]);
+  const errorMessage = await readBackupErrorMessage(blob);
+
+  if (errorMessage) {
+    throw new Error(errorMessage);
+  }
+
+  const url = window.URL.createObjectURL(blob);
   const link = document.createElement("a");
 
   link.href = url;
@@ -563,9 +617,11 @@ export type TopologyPositions = Record<string, { x: number; y: number }>;
 export const getTopologyGraph = () =>
   Network.post<TopologyGraphApiData>("/topology/graph");
 export const getTopologyLayout = () =>
-  Network.post<{ positions: TopologyPositions; updatedTime: number; shared: boolean }>(
-    "/topology/layout/get",
-  );
+  Network.post<{
+    positions: TopologyPositions;
+    updatedTime: number;
+    shared: boolean;
+  }>("/topology/layout/get");
 export const saveTopologyLayout = (positions: TopologyPositions) =>
   Network.post<{ updatedTime: number; count: number; shared: boolean }>(
     "/topology/layout/save",
