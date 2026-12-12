@@ -273,4 +273,7 @@ func assertCodeMsg(t *testing.T, rec *httptest.ResponseRecorder, expectedCode in
 	if out.Code != expectedCode || out.Msg != expectedMsg {
 		t.Fatalf("expected (%d,%q), got (%d,%q)", expectedCode, expectedMsg, out.Code, out.Msg)
 	}
+	if want := response.HTTPStatus(response.Err(expectedCode, expectedMsg)); rec.Code != want {
+		t.Fatalf("expected HTTP %d for code %d, got %d", want, expectedCode, rec.Code)
+	}
 }

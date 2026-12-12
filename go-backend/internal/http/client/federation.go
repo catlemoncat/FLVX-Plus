@@ -132,7 +132,7 @@ func (c *FederationClient) Connect(url, token, localDomain string) (*RemoteNodeI
 
 	if resp.StatusCode != 200 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxFederationErrorBodyBytes))
-		return nil, fmt.Errorf("remote error %d: %s", resp.StatusCode, string(body))
+		return nil, remoteError(resp.StatusCode, body)
 	}
 
 	var res struct {
@@ -176,7 +176,7 @@ func (c *FederationClient) CreateTunnel(url, token, localDomain, protocol string
 
 	if resp.StatusCode != 200 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxFederationErrorBodyBytes))
-		return nil, fmt.Errorf("remote error %d: %s", resp.StatusCode, string(body))
+		return nil, remoteError(resp.StatusCode, body)
 	}
 
 	var res struct {
@@ -215,7 +215,7 @@ func (c *FederationClient) ReservePort(url, token, localDomain string, reqData R
 
 	if resp.StatusCode != 200 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxFederationErrorBodyBytes))
-		return nil, fmt.Errorf("remote error %d: %s", resp.StatusCode, string(body))
+		return nil, remoteError(resp.StatusCode, body)
 	}
 
 	var res struct {
@@ -257,7 +257,7 @@ func (c *FederationClient) ApplyRole(url, token, localDomain string, reqData Run
 			return nil, fmt.Errorf("remote authenticated relay apply failed: HTTP %d", resp.StatusCode)
 		}
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxFederationErrorBodyBytes))
-		return nil, fmt.Errorf("remote error %d: %s", resp.StatusCode, string(body))
+		return nil, remoteError(resp.StatusCode, body)
 	}
 
 	var res struct {
@@ -303,7 +303,7 @@ func (c *FederationClient) ReleaseRole(url, token, localDomain string, reqData R
 
 	if resp.StatusCode != 200 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxFederationErrorBodyBytes))
-		return fmt.Errorf("remote error %d: %s", resp.StatusCode, string(body))
+		return remoteError(resp.StatusCode, body)
 	}
 
 	var res struct {
@@ -341,7 +341,7 @@ func (c *FederationClient) Diagnose(url, token, localDomain string, reqData Runt
 
 	if resp.StatusCode != 200 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxFederationErrorBodyBytes))
-		return nil, fmt.Errorf("remote error %d: %s", resp.StatusCode, string(body))
+		return nil, remoteError(resp.StatusCode, body)
 	}
 
 	var res struct {
@@ -384,7 +384,7 @@ func (c *FederationClient) Command(url, token, localDomain string, reqData Runti
 
 	if resp.StatusCode != 200 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxFederationErrorBodyBytes))
-		return nil, fmt.Errorf("remote error %d: %s", resp.StatusCode, string(body))
+		return nil, remoteError(resp.StatusCode, body)
 	}
 
 	var res struct {
@@ -406,3 +406,18 @@ func (c *FederationClient) Command(url, token, localDomain string, reqData Runti
 // into memory for the error message; a hostile peer could otherwise stream
 // gigabytes.
 const maxFederationErrorBodyBytes = 64 << 10
+
+// remoteError turns a non-200 federation reply into an error. Peers report
+// authentication and authorization failures with real HTTP 401 / 403 statuses
+// while still sending the usual {code,msg} envelope, so the message is
+// surfaced when the body parses; anything else is quoted as before.
+func remoteError(status int, body []byte) error {
+	var envelope struct {
+		Code int    `json:"code"`
+		Msg  string `json:"msg"`
+	}
+	if err := json.Unmarshal(body, &envelope); err == nil && envelope.Code != 0 && strings.TrimSpace(envelope.Msg) != "" {
+		return fmt.Errorf("remote api error (HTTP %d): %s", status, envelope.Msg)
+	}
+	return fmt.Errorf("remote error %d: %s", status, string(body))
+}
