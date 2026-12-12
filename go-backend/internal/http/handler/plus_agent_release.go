@@ -85,6 +85,10 @@ func plusAgentVersionValid(v string) bool {
 	return v != "" && len(v) <= plusAgentVersionMax && plusAgentVersionPattern.MatchString(v)
 }
 
+// plusAgentNotScriptMessage is printed by the install command when the panel
+// answered with something other than a shell script.
+const plusAgentNotScriptMessage = "❌ 面板返回的不是安装脚本（后端版本过旧未放行 /api/v1/public/agent/，或地址/反向代理有误）。请在面板主机执行 bash deploy.sh update 重建后端后重试。面板实际返回："
+
 var errPlusAgentNotPublished = errors.New("独立实例尚未发布 Agent 产物：请先在部署主机执行 release/manage.sh agent，再重新执行 install/update")
 
 // plusAgentBaseURL is the URL nodes use to reach this panel over HTTP(S).
@@ -141,11 +145,12 @@ func plusAgentArtifactURL(baseURL, name string) string {
 // distribution. PROXY_ENABLED=false pins install.sh to the panel; the script
 // verifies gost-<arch> against gost-<arch>.sha256 served from the same place.
 // The shebang check keeps an error body (JSON from an outdated panel, an HTML
-// page from a misrouted proxy) from ever being executed as the installer.
+// page from a misrouted proxy) from ever being executed as the installer, and
+// says so: a silent stop looked like "nothing happened" to operators.
 func plusAgentInstallCommand(baseURL, version, serverAddr, secret string) string {
 	base := strings.TrimRight(baseURL, "/")
-	return fmt.Sprintf("curl -fsSL %s -o ./install.sh && head -c 2 ./install.sh | grep -q '^#!' && chmod +x ./install.sh && PROXY_ENABLED=false DOWNLOAD_BASE_URL=%s VERSION=%s ./install.sh -a %s -s %s",
-		plusAgentArtifactURL(base, "install.sh"), base+strings.TrimRight(plusAgentPublicPath, "/"), version, serverAddr, secret)
+	return fmt.Sprintf("curl -fsSL %s -o ./install.sh && { head -c 2 ./install.sh | grep -q '^#!' || { echo %s >&2; head -c 200 ./install.sh >&2; echo >&2; false; }; } && chmod +x ./install.sh && PROXY_ENABLED=false DOWNLOAD_BASE_URL=%s VERSION=%s ./install.sh -a %s -s %s",
+		plusAgentArtifactURL(base, "install.sh"), shellQuote(plusAgentNotScriptMessage), base+strings.TrimRight(plusAgentPublicPath, "/"), version, serverAddr, secret)
 }
 
 // nodeInstallSelfHosted answers /api/v1/node/install when artifacts are served
