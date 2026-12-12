@@ -14,7 +14,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} env ${TARGETARCH:+GOARCH=${TARGETARCH}
 # The docker CLI is only needed by the legacy in-panel self-upgrade, which
 # requires /var/run/docker.sock to be mounted. Release builds pass
 # --build-arg WITH_DOCKER_CLI=0 to leave it out of the image.
-FROM docker:27-cli AS dockercli
+FROM docker:28-cli AS dockercli
 
 FROM debian:bookworm-slim AS clitools
 ARG WITH_DOCKER_CLI=1
